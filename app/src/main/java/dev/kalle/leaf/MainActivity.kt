@@ -162,7 +162,7 @@ internal fun BookRow(book: Book, place: Place, info: BookInfo, showSeries: Boole
                 BitmapFactory.Options().apply { inSampleSize = 4 })
         }
     }
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Read ${book.title}", onClick = onOpen)
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Read ${info.title}", onClick = onOpen)
         .padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(76.dp).height(108.dp).clip(RoundedCornerShape(4.dp))
             .background(Color(listOf(0xFF334C40, 0xFF484257, 0xFF4D4838, 0xFF344955)[book.id.first().code % 4])),
