@@ -80,11 +80,12 @@
     flow.style.width = (width - 32) + 'px';
     flow.style.height = (height - 32) + 'px';
     flow.style.columnWidth = (width - 32) + 'px';
-    flow.style.fontSize = settings.size + 'px';
+    flow.style.setProperty('font-size', settings.size + 'px', 'important');
     document.body.style.setProperty('background', settings.dark ? '#000' : '#fff', 'important');
     const ink = Math.round(settings.dark ? settings.ink * 255 : (1 - settings.ink) * 255);
     document.body.style.setProperty('color', 'rgb('+ink+','+ink+','+ink+')', 'important');
-    font.textContent = settings.publisher ? '' : '#leaf-flow, #leaf-flow *:not(code):not(pre) { font-family:Roboto,"Noto Sans",sans-serif!important; font-size:inherit!important; } #leaf-flow h1 {font-size:1.65em!important} #leaf-flow h2 {font-size:1.35em!important} #leaf-flow h3 {font-size:1.15em!important}';
+    font.textContent = (settings.publisher ? '' : '#leaf-flow, #leaf-flow *:not(code):not(pre) { font-family:Roboto,"Noto Sans",sans-serif!important; }') +
+      '#leaf-flow *:not(code):not(pre) {font-size:inherit!important} #leaf-flow h1 {font-size:1.65em!important} #leaf-flow h2 {font-size:1.35em!important} #leaf-flow h3 {font-size:1.15em!important}';
     flow.style.transform = 'none';
     await document.fonts.ready;
     await Promise.all([...flow.querySelectorAll('img')].filter(i => !i.complete).map(i => new Promise(resolve => {

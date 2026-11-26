@@ -86,7 +86,30 @@ class ReaderChecks : Instrumentation() {
         send(MotionEvent.ACTION_UP, toX, toY, 225)
         waitForIdleSync()
     }
+    private fun pinch(reader: ReaderSurface) {
+        val xy = IntArray(2); runOnMainSync { reader.getLocationOnScreen(xy) }
+        val time = SystemClock.uptimeMillis()
+        val properties = Array(2) { index -> MotionEvent.PointerProperties().apply {
+            id = index; toolType = MotionEvent.TOOL_TYPE_FINGER
+        } }
+        fun event(action: Int, spread: Float, count: Int, elapsed: Long) {
+            val coords = Array(count) { index -> MotionEvent.PointerCoords().apply {
+                x = xy[0] + reader.width * (.5f + if (index == 0) -spread else spread)
+                y = xy[1] + reader.height * .5f; pressure = 1f; size = 1f
+            } }
+            val motion = MotionEvent.obtain(time, time + elapsed, action, count, properties, coords,
+                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+            sendPointerSync(motion); motion.recycle()
+        }
+        event(MotionEvent.ACTION_DOWN, .12f, 1, 0)
+        event(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), .12f, 2, 20)
+        for (i in 1..10) event(MotionEvent.ACTION_MOVE, .12f + i * .012f, 2, 20L + i * 25)
+        event(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), .24f, 2, 290)
+        event(MotionEvent.ACTION_UP, .24f, 1, 310)
+        waitForIdleSync()
+    }
     private fun runChecks() {
+        uiAutomation.adoptShellPermissionIdentity()
         val store = Library(targetContext)
         val root = Uri.parse("content://dev.kalle.leaf.fixtures/tree/root")
         val books = runBlocking { store.scan(root) }
@@ -111,6 +134,9 @@ class ReaderChecks : Instrumentation() {
         check("Real EPUB paginates into discrete pages", snapshot(reader).getInt("pages") > 3)
         check("Publication scripts are blocked", js(reader, "typeof window.untrustedRan") == "\"undefined\"")
         check("Default font is sans serif", js(reader, "getComputedStyle(document.querySelector('p')).fontFamily").contains("sans-serif"))
+        var barsHidden = false
+        runOnMainSync { barsHidden = !activity.window.decorView.rootWindowInsets.isVisible(android.view.WindowInsets.Type.systemBars()) }
+        check("Reading hides system bars and standing controls", barsHidden && reader.childCount == 1)
         screenshot("reader-dark")
         swipe(reader, .8f, .5f, .2f, .5f)
         await("Forward swipe") { store.place(epub.id).page == 1 }
@@ -128,7 +154,10 @@ class ReaderChecks : Instrumentation() {
         waitForIdleSync()
         val resized = snapshot(reader)
         check("Text resize keeps the saved passage", resized.getInt("offset") <= saved.offset && saved.offset - resized.getInt("offset") < 1700)
-        runOnMainSync { reader.changeStyle(store.style(epub.id).copy(publisherFont = true, dark = false, ink = .7f)) }
+        pinch(reader)
+        await("Pinch adjusts text size") { store.style(epub.id).textSp > 30f }
+        check("Two-finger pinch changes text size", store.style(epub.id).textSp > 30f)
+        runOnMainSync { reader.changeStyle(store.style(epub.id).copy(textSp = 21f, publisherFont = true, dark = false, ink = .7f)) }
         await("Publisher font") { js(reader, "getComputedStyle(document.querySelector('p')).fontFamily").contains("serif") }
         check("Publisher font toggle applies", js(reader, "getComputedStyle(document.querySelector('p')).fontFamily") == "\"serif\"")
         check("White theme and ink brightness apply", js(reader, "getComputedStyle(document.body).backgroundColor") == "\"rgb(255, 255, 255)\"" &&

@@ -19,7 +19,7 @@ if (-not (Test-Path -LiteralPath $signingKey)) {
 Push-Location -LiteralPath $projectRoot
 try {
     $tasks = @(if ($SkipChecks) { 'assembleDebug' } else { 'testDebugUnitTest'; 'lintDebug'; 'assembleDebug' })
-    & ./gradlew.bat @tasks --console=plain
+    & ./gradlew.bat @tasks --no-daemon --console=plain
     if ($LASTEXITCODE -ne 0) { throw "Build failed ($LASTEXITCODE)." }
     Copy-Item -LiteralPath app/build/outputs/apk/debug/app-debug.apk -Destination dist/Leaf.apk
     Write-Output "APK: $projectRoot/dist/Leaf.apk"

@@ -35,6 +35,8 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     private var image: ImageView? = null
     private var loaded = false
     private var disposed = false
+    var accessDenied = false
+        private set
     private var pendingLast = false
     private var animation: PageCurl? = null
     private var renderJob: Job? = null
@@ -95,7 +97,10 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
                     post { renderPdf() }
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { onProblem(e.message ?: "This book could not be opened.") }
+            catch (e: Exception) {
+                accessDenied = generateSequence<Throwable>(e) { it.cause }.any { it is SecurityException }
+                onProblem(e.message ?: "This book could not be opened.")
+            }
         }
     }
 

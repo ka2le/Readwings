@@ -29,6 +29,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
@@ -46,9 +48,13 @@ import java.io.File
 import kotlin.math.*
 
 private val Night = darkColorScheme(primary = Color(0xFFB4CBBB), onPrimary = Color(0xFF12251B),
+    secondary = Color(0xFFB4CBBB), onSecondary = Color(0xFF12251B),
+    secondaryContainer = Color(0xFF263029), onSecondaryContainer = Color(0xFFE3E8E1),
     background = Color(0xFF0C0F0D), surface = Color(0xFF141A16), onSurface = Color(0xFFE3E8E1),
     onSurfaceVariant = Color(0xFFADB7AC), surfaceVariant = Color(0xFF263029), outline = Color(0xFF49564B))
 private val Day = lightColorScheme(primary = Color(0xFF355D44), onPrimary = Color.White,
+    secondary = Color(0xFF355D44), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE6ECE4), onSecondaryContainer = Color(0xFF17221A),
     background = Color(0xFFF8F9F5), surface = Color.White, onSurface = Color(0xFF17221A),
     onSurfaceVariant = Color(0xFF546253), surfaceVariant = Color(0xFFE6ECE4), outline = Color(0xFFADB9AB))
 
@@ -149,6 +155,11 @@ private fun LibraryScreen(books: List<Book>, library: Library, style: ReadingSty
     var query by remember { mutableStateOf(library.query) }
     val list = rememberLazyListState(library.scrollIndex, library.scrollOffset)
     var showSearch by remember { mutableStateOf(query.isNotEmpty()) }
+    val searchFocus = remember { FocusRequester() }
+    var requestSearchFocus by remember { mutableIntStateOf(0) }
+    LaunchedEffect(requestSearchFocus) {
+        if (requestSearchFocus > 0) searchFocus.requestFocus()
+    }
     val visible = remember(books, query) { books.filter {
         query.isBlank() || "${it.title} ${it.author} ${it.filename}".contains(query, true)
     } }
@@ -158,16 +169,19 @@ private fun LibraryScreen(books: List<Book>, library: Library, style: ReadingSty
         Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Books", fontSize = 30.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
             if (books.isNotEmpty()) {
-                SmallAction("Search books", "⌕", { showSearch = !showSearch })
+                SmallAction("Search books", "⌕", { showSearch = true; requestSearchFocus++ })
                 SmallAction("Refresh folders", "↻", onRefresh, !busy)
             }
             SmallAction(if (style.dark) "Use light theme" else "Use dark theme", if (style.dark) "☼" else "☾", onTheme)
         }
         if (showSearch) {
             OutlinedTextField(query, { query = it; library.query = it },
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).focusRequester(searchFocus), singleLine = true,
                 placeholder = { Text("Title or author") },
-                trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = ""; library.query = "" }) { Text("Clear") } },
+                trailingIcon = { TextButton(onClick = {
+                    if (query.isEmpty()) showSearch = false
+                    else { query = ""; library.query = ""; searchFocus.requestFocus() }
+                }) { Text(if (query.isEmpty()) "Close" else "Clear") } },
                 shape = RoundedCornerShape(16.dp))
         }
         if (problem != null) {
@@ -227,24 +241,18 @@ private fun BookRow(book: Book, place: Place, onOpen: () -> Unit) {
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                 }
             }
-            if (place.started) LinearProgressIndicator(progress = { place.fraction },
-                modifier = Modifier.fillMaxWidth().padding(top = 9.dp).height(2.dp),
-                color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.surfaceVariant)
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SmallAction(label: String, glyph: String, onClick: () -> Unit, enabled: Boolean = true) {
-    // Words remain available on focus and long press as well as to assistive technology.
-    var help by remember { mutableStateOf(false) }
-    Box {
+    TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(label) } }, state = rememberTooltipState()) {
         TextButton(onClick = onClick, enabled = enabled,
-            modifier = Modifier.size(48.dp).semantics { contentDescription = label; onLongClick(label = label) { help = true; true } },
+            modifier = Modifier.size(48.dp).semantics { contentDescription = label },
             contentPadding = PaddingValues(0.dp)) { Text(glyph, fontSize = 28.sp) }
-        DropdownMenu(expanded = help, onDismissRequest = { help = false }) {
-            DropdownMenuItem(text = { Text(label) }, onClick = { help = false })
-        }
     }
 }
 
@@ -286,7 +294,7 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                 Text(problem!!, style = MaterialTheme.typography.bodyMedium)
                 Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { problem = null; loading = true; retry++ }) { Text("Retry") }
-                    TextButton(onClick = onRepair) { Text("Select folder") }
+                    if (surface?.accessDenied == true) TextButton(onClick = onRepair) { Text("Restore folder access") }
                 }
                 TextButton(onClick = onExit) { Text("Back to books") }
             }
@@ -302,11 +310,13 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                     onClose = { circle = null }, onLibrary = onExit,
                     onTheme = { change(style.copy(dark = !style.dark)) },
                     onFont = { change(style.copy(publisherFont = !style.publisherFont)) },
+                    onFit = { change(style.copy(pdfZoom = 1f)); circle = null },
                     onPanel = { panel = it })
             } else {
-                Column(Modifier.align(Alignment.Center).padding(20.dp).widthIn(max = 420.dp)
+                Column(Modifier.align(Alignment.Center).displayCutoutPadding().padding(20.dp).widthIn(max = 420.dp)
+                    .heightIn(max = (availableHeight - 40.dp).coerceAtLeast(80.dp))
                     .clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surface)
-                    .clickable(enabled = false) {}.padding(22.dp)) {
+                    .clickable(enabled = false) {}.verticalScroll(rememberScrollState()).padding(22.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(when (panel) { "ink" -> "Text brightness"; "size" -> if (book.format == "pdf") "Page zoom" else "Text size"; else -> "${book.title}" },
                             fontSize = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -347,10 +357,12 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                                     valueRange = 0f..(place.pages - 1).coerceAtLeast(1).toFloat(), enabled = place.pages > 1)
                             } else {
                                 val chapters = surface?.chapterTitles().orEmpty()
-                                LazyColumn(Modifier.heightIn(max = availableHeight * .6f).padding(top = 12.dp)) {
+                                val chapterList = rememberLazyListState(initialFirstVisibleItemIndex = place.chapter)
+                                LazyColumn(state = chapterList,
+                                    modifier = Modifier.heightIn(max = availableHeight * .6f).padding(top = 12.dp)) {
                                     items(chapters.indices.toList()) { index ->
                                         TextButton(onClick = { surface?.jumpChapter(index); panel = null; circle = null },
-                                            modifier = Modifier.fillMaxWidth()) {
+                                            modifier = Modifier.fillMaxWidth().semantics { selected = index == place.chapter }) {
                                             Text(chapters[index], modifier = Modifier.fillMaxWidth(),
                                                 color = if (index == place.chapter) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                                 fontWeight = if (index == place.chapter) FontWeight.Bold else FontWeight.Normal)
@@ -369,9 +381,9 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
 @Composable
 private fun SettingsCircle(modifier: Modifier, style: ReadingStyle, format: String, place: Place,
     onClose: () -> Unit, onLibrary: () -> Unit, onTheme: () -> Unit, onFont: () -> Unit,
-    onPanel: (String) -> Unit) {
+    onFit: () -> Unit, onPanel: (String) -> Unit) {
     val palette = MaterialTheme.colorScheme
-    BoxWithConstraints(modifier.clip(CircleShape).background(palette.surface.copy(alpha = .98f))
+    BoxWithConstraints(modifier.clip(CircleShape).background(palette.surface)
         .border(1.dp, palette.outline.copy(alpha = .6f), CircleShape)) {
         val d = maxWidth
         Canvas(Modifier.fillMaxSize()) {
@@ -386,9 +398,9 @@ private fun SettingsCircle(modifier: Modifier, style: ReadingStyle, format: Stri
         }
         val labels = listOf(if (style.dark) "Light" else "Dark", "Brightness",
             if (format == "pdf") "Zoom" else "Text size", "Books", "Contents",
-            if (format == "pdf") "Fit page" else if (style.publisherFont) "Book font" else "Reader font")
+            if (format == "pdf") "Fit page" else if (style.publisherFont) "Reader font" else "Book font")
         val actions = listOf(onTheme, { onPanel("ink") }, { onPanel("size") }, onLibrary,
-            { onPanel("contents") }, if (format == "pdf") { { onPanel("size") } } else onFont)
+            { onPanel("contents") }, if (format == "pdf") onFit else onFont)
         val glyphs = listOf(if (style.dark) "☼" else "☾", "◐", "Aa", "‹", "≡", if (format == "pdf") "↔" else "a")
         for (i in labels.indices) {
             val angle = Math.toRadians((i * 60 - 90).toDouble())

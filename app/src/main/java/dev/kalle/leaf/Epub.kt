@@ -13,7 +13,9 @@ data class Epub(val directory: File, val chapters: List<Chapter>, val title: Str
     val author: String, val cover: File?) {
     companion object {
         fun open(context: Context, book: Book): Epub {
-            val dir = File(context.filesDir, "publications/${book.id}-${book.modified}-${book.size}")
+            // Android aliases /data/user/0 and /data/data. Keep relative manifest paths
+            // on the same canonical root as safeFile's returned paths.
+            val dir = File(context.filesDir, "publications/${book.id}-${book.modified}-${book.size}").canonicalFile
             val marker = File(dir, ".complete")
             if (!marker.exists()) {
                 dir.mkdirs()
