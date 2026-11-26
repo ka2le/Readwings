@@ -21,8 +21,10 @@ import java.util.concurrent.TimeUnit
 class ReaderChecks : Instrumentation() {
     private var passed = 0
     private var preview = false
+    private var collection = false
     override fun onCreate(arguments: Bundle?) {
         preview = arguments?.getString("preview") == "true"
+        collection = arguments?.getString("collection") == "true"
         super.onCreate(arguments); start()
     }
     override fun onStart() {
@@ -119,6 +121,11 @@ class ReaderChecks : Instrumentation() {
         val epub = books.first { it.title == "The Quiet Hours" }
         val pdf = books.first { it.format == "pdf" }
         check("Rescanning preserves document identities", runBlocking { store.scan(root) }.map { it.id } == books.map { it.id })
+        if (collection) {
+            checkCollection(targetContext, ::check, keepPreview = preview)
+            if (preview) { store.lastBook = null; launch(); waitForIdleSync(); SystemClock.sleep(500); screenshot("collection-preview") }
+            return
+        }
         if (preview) {
             store.lastBook = null
             launch(); waitForIdleSync(); SystemClock.sleep(500); screenshot("library-preview")

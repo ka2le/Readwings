@@ -10,7 +10,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 data class Chapter(val path: String, val title: String)
 data class Epub(val directory: File, val chapters: List<Chapter>, val title: String,
-    val author: String, val cover: File?) {
+    val author: String, val cover: File?, val catalog: BookInfo = BookInfo()) {
     companion object {
         fun open(context: Context, book: Book): Epub {
             // Android aliases /data/user/0 and /data/data. Keep relative manifest paths
@@ -60,8 +60,25 @@ data class Epub(val directory: File, val chapters: List<Chapter>, val title: Str
                 ?: items[coverId]
             val cover = coverItem?.let { item -> runCatching { safeFile(dir,
                 packageFile.parentFile!!.relativeTo(dir).path + "/" + Uri.decode(item.getAttribute("href"))) }.getOrNull() }
-            return Epub(dir, chapters, pkg.getElementsByTagNameNS("*", "title").item(0)?.textContent.orEmpty().trim(),
-                pkg.getElementsByTagNameNS("*", "creator").item(0)?.textContent.orEmpty().trim(), cover)
+            fun values(tag: String): List<String> {
+                val nodes = pkg.getElementsByTagNameNS("*", tag)
+                return (0 until nodes.length).map { nodes.item(it).textContent.trim() }.filter { it.isNotEmpty() }.distinct()
+            }
+            val authors = values("creator").map { it.take(300) }.take(50)
+            val title = values("title").firstOrNull().orEmpty().take(1000)
+            val metas = (0 until metadata.length).map { metadata.item(it) as Element }
+            val calibre = metas.firstOrNull { it.getAttribute("name") == "calibre:series" }?.getAttribute("content")?.trim().orEmpty()
+            val collection = metas.firstOrNull { item -> item.getAttribute("property") == "belongs-to-collection" &&
+                metas.any { it.getAttribute("refines") == "#${item.getAttribute("id")}" &&
+                    it.getAttribute("property") == "collection-type" && it.textContent.trim() == "series" } }
+            val series = calibre.ifBlank { collection?.textContent?.trim().orEmpty() }.take(300)
+            val number = (if (calibre.isNotBlank()) metas.firstOrNull { it.getAttribute("name") == "calibre:series_index" }?.getAttribute("content")
+                else collection?.let { item -> metas.firstOrNull { it.getAttribute("refines") == "#${item.getAttribute("id")}" &&
+                    it.getAttribute("property") == "group-position" }?.textContent })?.trim()?.toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it >= 0 && it < 1_000_000 }
+            val catalog = BookInfo(title, authors, values("subject").map { it.take(300) }.take(50),
+                if (series.isBlank()) emptyList() else listOf(SeriesPart(series)), if (series.isBlank()) null else number)
+            return Epub(dir, chapters, title, authors.joinToString(", "), cover, catalog)
         }
 
         fun safeFile(root: File, path: String): File {

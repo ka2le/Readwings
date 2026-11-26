@@ -26,6 +26,29 @@ The APK is `dist/Leaf.apk`. The build uses JDK 21 and Android SDK 36. On this co
 - The circle's Contents opens spine sections for EPUBs and page selection for PDFs. Book progress is an estimate weighted equally by EPUB section; PDF progress uses actual pages.
 - Android Back dismisses an open panel, then the circle, then returns to the library. Keyboard arrows/Page Up/Page Down turn pages; Enter reveals reading controls.
 
+## Automatic collection organization
+
+The overview's collection menu includes **Export collection** and **Import organization**. Export can copy JSON or save a file. It includes book IDs, filenames, relative source folders, titles, authors, genres, and ordered series metadata. Its embedded instructions tell an LLM how to organize the collection and preserve identities. It contains no document access URIs, book text, reading positions or screen settings.
+
+1. Import your book folders. Refresh existing folders once to extract newly supported EPUB metadata: multiple creators, subjects, Calibre series/index and EPUB 3 series collection metadata.
+2. Choose **Export collection → Copy JSON** or **Save JSON**. Give it to an LLM and ask it to return the organized JSON using the instructions inside the export. Folder and author metadata can be wrong; uncertain facts should remain unclassified.
+3. Choose **Import organization**, paste the result or open its file, then **Review changes**. Review the affected books and apply. Invalid entries, unknown/duplicate IDs, invalid numbers and conflicting series orders reject the whole import. Partial collections are supported; omitted books and fields keep their current metadata.
+4. Browse **Series**, **Authors**, or **Genres** from the selector above the same book list. Series are nested and numerically ordered; books use numeric order including entries such as 2.5. A book can have several authors and genres. Books without metadata stay visible. Search includes the organization fields, and each browsing location retains its scroll position.
+
+The series representation is an outer-to-inner `seriesPath`, plus `bookNumber` within the innermost series. For example:
+
+```json
+{
+  "seriesPath": [
+    { "name": "Mistborn", "number": null },
+    { "name": "Wax and Wayne", "number": 2 }
+  ],
+  "bookNumber": 4
+}
+```
+
+Genres act as independent tags; series act as an ordered hierarchy. These are virtual groupings over the existing books. Files, duplicate editions, reading positions and book settings retain their identities. Organization is saved separately and survives rescans. **Undo** is available immediately after importing and in the collection menu after reopening the app. The app works offline; the LLM step takes place in the tool you choose.
+
 ## Boundaries
 
 Supports unencrypted, reflowable EPUBs and ordinary PDFs. DRM, EPUB scripting/media overlays, interactive forms, PDF reflow, and fixed-layout EPUB fidelity are outside this first version. EPUB external network requests and publication scripts are blocked. Large tables or unusual publisher layouts may need a different edition. Publisher font availability depends on the book and device. A damaged book remains visible with a contextual opening error rather than preventing other books from loading.

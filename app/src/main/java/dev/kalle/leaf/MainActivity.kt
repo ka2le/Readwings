@@ -87,7 +87,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun LeafApp(activity: MainActivity, library: Library) {
     var books by remember { mutableStateOf(library.books) }
-    var selected by remember { mutableStateOf(library.lastBook?.let { id -> books.find { it.id == id } }) }
+    var selected by remember { mutableStateOf(library.lastBook?.let { id -> books.find { it.id == id }?.let(library::readingBook) }) }
     var style by remember { mutableStateOf(library.style(selected?.id)) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf(library.loadError) }
@@ -151,69 +151,11 @@ private fun LeafApp(activity: MainActivity, library: Library) {
 @Composable
 private fun LibraryScreen(books: List<Book>, library: Library, style: ReadingStyle, busy: Boolean,
     problem: String?, onTheme: () -> Unit, onAdd: () -> Unit, onRefresh: () -> Unit,
-    onRepair: () -> Unit, onOpen: (Book) -> Unit) {
-    var query by remember { mutableStateOf(library.query) }
-    val list = rememberLazyListState(library.scrollIndex, library.scrollOffset)
-    var showSearch by remember { mutableStateOf(query.isNotEmpty()) }
-    val searchFocus = remember { FocusRequester() }
-    var requestSearchFocus by remember { mutableIntStateOf(0) }
-    LaunchedEffect(requestSearchFocus) {
-        if (requestSearchFocus > 0) searchFocus.requestFocus()
-    }
-    val visible = remember(books, query) { books.filter {
-        query.isBlank() || "${it.title} ${it.author} ${it.filename}".contains(query, true)
-    } }
-    LaunchedEffect(list) { snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }
-        .collect { (i, o) -> library.scrollIndex = i; library.scrollOffset = o } }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().widthIn(max = 860.dp).padding(horizontal = 20.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Books", fontSize = 30.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-            if (books.isNotEmpty()) {
-                SmallAction("Search books", "⌕", { showSearch = true; requestSearchFocus++ })
-                SmallAction("Refresh folders", "↻", onRefresh, !busy)
-            }
-            SmallAction(if (style.dark) "Use light theme" else "Use dark theme", if (style.dark) "☼" else "☾", onTheme)
-        }
-        if (showSearch) {
-            OutlinedTextField(query, { query = it; library.query = it },
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).focusRequester(searchFocus), singleLine = true,
-                placeholder = { Text("Title or author") },
-                trailingIcon = { TextButton(onClick = {
-                    if (query.isEmpty()) showSearch = false
-                    else { query = ""; library.query = ""; searchFocus.requestFocus() }
-                }) { Text(if (query.isEmpty()) "Close" else "Clear") } },
-                shape = RoundedCornerShape(16.dp))
-        }
-        if (problem != null) {
-            Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-                Text(problem, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                TextButton(onClick = onRepair, enabled = !busy) { Text("Select folder") }
-            }
-        }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().semantics { contentDescription = "Finding books" })
-        if (books.isEmpty()) {
-            Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
-                Text("Choose a folder of EPUBs and PDFs.", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyLarge)
-            }
-        } else {
-            LazyColumn(state = list, modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
-                if (visible.isEmpty()) item { Text("No books match “$query”.", Modifier.padding(vertical = 24.dp)) }
-                items(visible, key = { it.id }) { book ->
-                    BookRow(book, library.place(book.id), onOpen = { onOpen(book) })
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.Center) {
-            FilledTonalButton(onClick = onAdd, enabled = !busy, contentPadding = PaddingValues(horizontal = 26.dp, vertical = 14.dp)) {
-                Text(if (busy) "Finding books…" else if (books.isEmpty()) "Choose book folder" else "Add folder")
-            }
-        }
-    }
-}
+    onRepair: () -> Unit, onOpen: (Book) -> Unit) = OrganizedLibraryScreen(
+        books, library, style, busy, problem, onTheme, onAdd, onRefresh, onRepair, onOpen)
 
 @Composable
-private fun BookRow(book: Book, place: Place, onOpen: () -> Unit) {
+internal fun BookRow(book: Book, place: Place, info: BookInfo, showSeries: Boolean = true, onOpen: () -> Unit) {
     val cover by produceState<android.graphics.Bitmap?>(null, book.cover) {
         value = withContext(Dispatchers.IO) {
             if (book.cover.isBlank()) null else BitmapFactory.decodeFile(book.cover,
@@ -226,13 +168,15 @@ private fun BookRow(book: Book, place: Place, onOpen: () -> Unit) {
             .background(Color(listOf(0xFF334C40, 0xFF484257, 0xFF4D4838, 0xFF344955)[book.id.first().code % 4])),
             contentAlignment = Alignment.Center) {
             if (cover != null) Image(cover!!.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-            else Text(book.title, color = Color(0xFFE9E8DF), fontSize = 12.sp, lineHeight = 16.sp,
+            else Text(info.title, color = Color(0xFFE9E8DF), fontSize = 12.sp, lineHeight = 16.sp,
                 maxLines = 5, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(10.dp))
         }
         Column(Modifier.weight(1f).padding(start = 18.dp)) {
-            Text(book.title, fontSize = 20.sp, fontWeight = FontWeight.Medium, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            if (book.author.isNotBlank()) Text(book.author, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text((info.bookNumber?.takeIf { !showSeries }?.let { "${seriesNumber(it)} · " } ?: "") + info.title, fontSize = 20.sp, fontWeight = FontWeight.Medium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (info.authors.isNotEmpty()) Text(info.authors.joinToString(", "), color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (showSeries && info.seriesPath.isNotEmpty()) Text(info.seriesLabel(), color = MaterialTheme.colorScheme.primary,
+                fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
             Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(book.format.uppercase(), fontSize = 11.sp, letterSpacing = 1.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -247,7 +191,7 @@ private fun BookRow(book: Book, place: Place, onOpen: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SmallAction(label: String, glyph: String, onClick: () -> Unit, enabled: Boolean = true) {
+internal fun SmallAction(label: String, glyph: String, onClick: () -> Unit, enabled: Boolean = true) {
     TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { Text(label) } }, state = rememberTooltipState()) {
         TextButton(onClick = onClick, enabled = enabled,

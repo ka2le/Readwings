@@ -15,7 +15,8 @@ import java.security.MessageDigest
 
 data class Book(val id: String, val uri: String, val root: String, val filename: String,
     val title: String, val author: String = "", val format: String = "epub", val cover: String = "",
-    val modified: Long = 0, val size: Long = 0)
+    val modified: Long = 0, val size: Long = 0, val sourceFolder: String = "",
+    val catalog: BookInfo = BookInfo(), val metadataVersion: Int = 0)
 
 data class Place(val chapter: Int = 0, val offset: Int = 0, val page: Int = 0,
     val pages: Int = 1, val chapters: Int = 1, val started: Boolean = false) {
@@ -35,10 +36,58 @@ fun stableId(value: String): String = MessageDigest.getInstance("SHA-256")
 class Library(val context: Context) {
     private val prefs = context.getSharedPreferences("leaf-state", Context.MODE_PRIVATE)
     private val disk = AtomicFile(File(context.filesDir, "library.json"))
+    private val organizationFile = AtomicFile(File(context.filesDir, "organization.json"))
     private val lock = Mutex()
     var loadError: String? = null
     var books: List<Book> = readBooks()
         private set
+    private var organization: Map<String, BookInfo> = emptyMap()
+    private var undoOrganization: Map<String, BookInfo>? = null
+    init {
+        if (organizationFile.baseFile.exists()) runCatching {
+            val json = organizationFile.openRead().bufferedReader().use { JSONObject(it.readText()) }
+            organization = readOrganization(json.getJSONObject("current"))
+            undoOrganization = json.optJSONObject("undo")?.let(::readOrganization)
+        }.onFailure { loadError = "Saved book organization could not be read. The collection file has been kept for recovery." }
+    }
+    val canUndoOrganization: Boolean get() = undoOrganization != null
+    fun info(book: Book): BookInfo = organization[book.id] ?: book.catalog.copy(
+        title = book.catalog.title.ifBlank { book.title },
+        authors = book.catalog.authors.ifEmpty { listOf(book.author).filter { it.isNotBlank() } })
+    fun readingBook(book: Book): Book = info(book).let { book.copy(title = it.title, author = it.authors.joinToString(", ")) }
+    var browseMode: BrowseMode
+        get() = runCatching { BrowseMode.valueOf(prefs.getString("browse-mode", "ALL")!!) }.getOrDefault(BrowseMode.ALL)
+        set(value) { prefs.edit().putString("browse-mode", value.name).apply() }
+    var browsePath: List<String>
+        get() = readStrings(prefs.getString("browse-path", "[]"))
+        set(value) { prefs.edit().putString("browse-path", JSONArray(value).toString()).apply() }
+    fun browseScroll(key: String): Pair<Int, Int> = prefs.getInt("index:$key", 0) to prefs.getInt("offset:$key", 0)
+    fun saveBrowseScroll(key: String, index: Int, offset: Int) { prefs.edit().putInt("index:$key", index).putInt("offset:$key", offset).apply() }
+    var importDraft: String
+        get() = prefs.getString("import-draft", "").orEmpty()
+        set(value) { prefs.edit().putString("import-draft", value).apply() }
+
+    fun exportCollection(): String = CollectionJson.export(books, ::info)
+    fun previewCollection(raw: String): CollectionImport = CollectionJson.parse(raw, books, ::info)
+    suspend fun importCollection(raw: String): Int = withContext(Dispatchers.IO) { lock.withLock {
+        val parsed = previewCollection(raw)
+        if (parsed.changed > 0) writeOrganization(organization + parsed.values, organization)
+        parsed.changed
+    } }
+    suspend fun undoCollectionImport() = withContext(Dispatchers.IO) { lock.withLock {
+        val previous = undoOrganization ?: return@withLock
+        writeOrganization(previous, null)
+    } }
+    private fun readOrganization(json: JSONObject): Map<String, BookInfo> = json.keys().asSequence()
+        .associateWith { id -> CollectionJson.readInfo(json.getJSONObject(id)) }
+    private fun writeOrganization(next: Map<String, BookInfo>, undo: Map<String, BookInfo>?) {
+        fun encode(map: Map<String, BookInfo>) = JSONObject().apply { map.forEach { (id, value) -> put(id, CollectionJson.infoJson(value)) } }
+        val json = JSONObject().put("current", encode(next)).put("undo", undo?.let(::encode) ?: JSONObject.NULL)
+        val output = organizationFile.startWrite()
+        try { output.write(json.toString().toByteArray()); organizationFile.finishWrite(output) }
+        catch (e: Exception) { organizationFile.failWrite(output); throw e }
+        organization = next; undoOrganization = undo
+    }
     var roots: List<String> = readStrings(prefs.getString("roots", "[]"))
         private set
     var lastBook: String?
@@ -90,7 +139,7 @@ class Library(val context: Context) {
         lock.withLock {
             val found = mutableListOf<Book>()
             val visited = hashSetOf<String>()
-            fun walk(documentId: String, depth: Int) {
+            fun walk(documentId: String, depth: Int, folders: List<String>) {
                 require(depth < 100) { "This folder has too many nested folders." }
                 if (!visited.add(documentId)) return
                 val children = DocumentsContract.buildChildDocumentsUriUsingTree(root, documentId)
@@ -104,7 +153,7 @@ class Library(val context: Context) {
                         val doc = c.getString(0)
                         val name = c.getString(1).orEmpty()
                         val mime = c.getString(2)
-                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) walk(doc, depth + 1)
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) walk(doc, depth + 1, folders + name)
                         else {
                             val format = when {
                                 name.endsWith(".epub", true) || mime == "application/epub+zip" -> "epub"
@@ -115,21 +164,21 @@ class Library(val context: Context) {
                             val id = stableId("${root.authority}:$doc")
                             val previous = books.find { it.id == id }
                             found += if (previous != null && previous.modified == c.getLong(3) && previous.size == c.getLong(4))
-                                previous.copy(uri = uri, root = root.toString())
+                                previous.copy(uri = uri, root = root.toString(), sourceFolder = folders.joinToString("/"))
                             else Book(id, uri, root.toString(), name, name.substringBeforeLast('.'), format = format,
-                                modified = c.getLong(3), size = c.getLong(4))
+                                modified = c.getLong(3), size = c.getLong(4), sourceFolder = folders.joinToString("/"))
                         }
                     }
                 }
             }
-            walk(DocumentsContract.getTreeDocumentId(root), 0)
+            walk(DocumentsContract.getTreeDocumentId(root), 0, emptyList())
             // Only a successful complete scan replaces this root's contents.
             val enriched = found.sortedBy { it.filename.lowercase() }.map { book ->
-                if (book.format != "epub" || book.author.isNotEmpty() || book.cover.isNotEmpty()) book
+                if (book.format != "epub" || book.metadataVersion >= 1) book
                 else runCatching {
                     val epub = Epub.open(context, book)
                     book.copy(title = epub.title.ifBlank { book.title }, author = epub.author,
-                        cover = epub.cover?.absolutePath.orEmpty())
+                        cover = epub.cover?.absolutePath.orEmpty(), catalog = epub.catalog, metadataVersion = 1)
                 }.getOrDefault(book) // One damaged book stays selectable with its own error on opening.
             }
             val byId = enriched.associateBy { it.id }
@@ -147,7 +196,9 @@ class Library(val context: Context) {
         val json = JSONArray()
         value.forEach { b -> json.put(JSONObject().put("id", b.id).put("uri", b.uri).put("root", b.root)
             .put("filename", b.filename).put("title", b.title).put("author", b.author).put("format", b.format)
-            .put("cover", b.cover).put("modified", b.modified).put("size", b.size)) }
+            .put("cover", b.cover).put("modified", b.modified).put("size", b.size).put("sourceFolder", b.sourceFolder)
+            .put("metadataVersion", b.metadataVersion).put("catalog", CollectionJson.infoJson(b.catalog.copy(
+                title = b.catalog.title.ifBlank { b.title }, authors = b.catalog.authors.ifEmpty { listOf(b.author).filter { it.isNotBlank() } })))) }
         val stream = disk.startWrite()
         try { stream.write(json.toString().toByteArray()); disk.finishWrite(stream) }
         catch (e: Exception) { disk.failWrite(stream); throw e }
@@ -159,7 +210,8 @@ class Library(val context: Context) {
         (0 until a.length()).map { i -> a.getJSONObject(i).let { j ->
             Book(j.getString("id"), j.getString("uri"), j.getString("root"), j.getString("filename"),
                 j.getString("title"), j.optString("author"), j.optString("format", "epub"), j.optString("cover"),
-                j.optLong("modified"), j.optLong("size"))
+                j.optLong("modified"), j.optLong("size"), j.optString("sourceFolder"),
+                j.optJSONObject("catalog")?.let { CollectionJson.readInfo(it) } ?: BookInfo(), j.optInt("metadataVersion"))
         } }
     }.getOrElse { loadError = "The saved library could not be read. Select your book folder to rebuild it."; emptyList() }
 
