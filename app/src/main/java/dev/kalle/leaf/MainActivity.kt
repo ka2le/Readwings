@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -93,10 +94,58 @@ private fun LeafApp(activity: MainActivity, library: Library) {
     var problem by remember { mutableStateOf(library.loadError) }
     var repairRoot by remember { mutableStateOf<String?>(null) }
     var repairEpoch by remember { mutableIntStateOf(0) }
+    var phoneIssue by remember { mutableStateOf(false) }
+    var phoneStatus by remember { mutableStateOf<String?>(null) }
+    var phoneScanGeneration by remember { mutableIntStateOf(0) }
+    var pendingPhoneAction by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    fun performPhoneAction(action: String) {
+        if (action == "reader") { repairEpoch++; return }
+        scope.launch {
+            val generation = ++phoneScanGeneration
+            busy = true; problem = null; phoneIssue = true; phoneStatus = "Searching for EPUBs…"
+            try {
+                val inventory = library.scanPhone { found, processed -> activity.runOnUiThread {
+                    if (busy && phoneScanGeneration == generation) phoneStatus = if (processed == null) "Searching · $found EPUBs found" else "Reading book details · $processed of $found"
+                } }
+                books = library.books
+                phoneStatus = "Found ${inventory.files.size} EPUBs"
+                problem = if (inventory.unreadable.isEmpty()) null else "Some storage folders could not be read. Books in those folders have been kept."
+            } catch (e: Exception) { problem = e.message ?: "Could not search this phone. Your books have been kept."; phoneStatus = null }
+            finally { busy = false }
+        }
+    }
+    val phoneAccess = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val action = pendingPhoneAction; pendingPhoneAction = null
+        if (action != null && PhoneDiscovery.hasAccess(activity)) performPhoneAction(action)
+        else if (action != null) { phoneIssue = true; problem = "Allow All files access to find EPUBs on this phone." }
+    }
+    val legacyAccess = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val action = pendingPhoneAction; pendingPhoneAction = null
+        if (granted && action != null) performPhoneAction(action)
+        else { phoneIssue = true; problem = "Allow storage access to find EPUBs on this phone." }
+    }
+    fun findPhoneBooks(action: String = "scan") {
+        if (busy) return
+        if (PhoneDiscovery.hasAccess(activity)) performPhoneAction(action)
+        else {
+            pendingPhoneAction = action
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                try { phoneAccess.launch(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:${activity.packageName}"))) }
+                catch (_: android.content.ActivityNotFoundException) {
+                    try { phoneAccess.launch(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                    catch (_: android.content.ActivityNotFoundException) {
+                        pendingPhoneAction = null; phoneIssue = true
+                        problem = "Open Android Settings → Special app access → All files access → Leaf to allow phone search."
+                    }
+                }
+            } else legacyAccess.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) scope.launch {
-            busy = true
+            busy = true; phoneStatus = null; phoneIssue = false; problem = null
             try {
                 activity.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 val expected = repairRoot
@@ -105,6 +154,7 @@ private fun LeafApp(activity: MainActivity, library: Library) {
                     "Select the original book folder to restore access. Your saved books have been kept."
                 }
                 books = library.scan(uri)
+                phoneIssue = false
                 problem = if (books.none { it.root == uri.toString() }) "No EPUB or PDF books found in this folder." else null
                 repairRoot = null
                 if (selected != null) repairEpoch++
@@ -121,8 +171,8 @@ private fun LeafApp(activity: MainActivity, library: Library) {
                     onStyle = { style = it },
                     onExit = { selected = null; library.lastBook = null; style = library.style() },
                     onRepair = {
-                        repairRoot = current.root
-                        picker.launch(Uri.parse(current.root))
+                        if (current.phoneDiscovered && !PhoneDiscovery.hasAccess(activity)) findPhoneBooks("reader")
+                        else { repairRoot = current.root; picker.launch(Uri.parse(current.root)) }
                     })
             } else {
                 LibraryScreen(books, library, style, busy, problem,
@@ -130,7 +180,7 @@ private fun LeafApp(activity: MainActivity, library: Library) {
                     onAdd = { repairRoot = null; picker.launch(null) },
                     onRefresh = {
                         scope.launch {
-                            busy = true; problem = null
+                            busy = true; problem = null; phoneIssue = false; phoneStatus = null
                             try { library.roots.forEach { root ->
                                 repairRoot = root
                                 books = library.scan(Uri.parse(root))
@@ -142,7 +192,9 @@ private fun LeafApp(activity: MainActivity, library: Library) {
                     onRepair = { picker.launch(repairRoot?.let(Uri::parse)) },
                     onOpen = { book ->
                         library.lastBook = book.id; selected = book; style = library.style(book.id)
-                    })
+                    }, onFind = { findPhoneBooks() }, phoneStatus = phoneStatus,
+                    repairLabel = if (phoneIssue) { if (PhoneDiscovery.hasAccess(activity)) "Search again" else "Allow access" } else "Select folder",
+                    onPhoneRepair = if (phoneIssue) ({ findPhoneBooks() }) else null)
             }
         }
     }
@@ -151,8 +203,10 @@ private fun LeafApp(activity: MainActivity, library: Library) {
 @Composable
 private fun LibraryScreen(books: List<Book>, library: Library, style: ReadingStyle, busy: Boolean,
     problem: String?, onTheme: () -> Unit, onAdd: () -> Unit, onRefresh: () -> Unit,
-    onRepair: () -> Unit, onOpen: (Book) -> Unit) = OrganizedLibraryScreen(
-        books, library, style, busy, problem, onTheme, onAdd, onRefresh, onRepair, onOpen)
+    onRepair: () -> Unit, onOpen: (Book) -> Unit, onFind: () -> Unit, phoneStatus: String?, repairLabel: String,
+    onPhoneRepair: (() -> Unit)?) = OrganizedLibraryScreen(
+        books, library, style, busy, problem, onTheme, onAdd, onRefresh, onPhoneRepair ?: onRepair, onOpen,
+        onFind, phoneStatus, repairLabel)
 
 @Composable
 internal fun BookRow(book: Book, place: Place, info: BookInfo, showSeries: Boolean = true, onOpen: () -> Unit) {
@@ -238,7 +292,7 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                 Text(problem!!, style = MaterialTheme.typography.bodyMedium)
                 Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { problem = null; loading = true; retry++ }) { Text("Retry") }
-                    if (surface?.accessDenied == true) TextButton(onClick = onRepair) { Text("Restore folder access") }
+                    if (surface?.accessDenied == true) TextButton(onClick = onRepair) { Text(if (book.phoneDiscovered) "Allow phone access" else "Restore folder access") }
                 }
                 TextButton(onClick = onExit) { Text("Back to books") }
             }

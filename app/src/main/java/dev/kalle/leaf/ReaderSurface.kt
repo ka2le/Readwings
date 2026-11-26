@@ -98,8 +98,10 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                accessDenied = generateSequence<Throwable>(e) { it.cause }.any { it is SecurityException }
-                onProblem(e.message ?: "This book could not be opened.")
+                accessDenied = (book.phoneDiscovered && !PhoneDiscovery.hasAccess(context)) ||
+                    generateSequence<Throwable>(e) { it.cause }.any { it is SecurityException }
+                onProblem(if (book.phoneDiscovered && accessDenied) "Allow All files access to reopen ${book.title}."
+                    else e.message ?: "This book could not be opened.")
             }
         }
     }

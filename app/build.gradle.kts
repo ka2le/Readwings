@@ -10,8 +10,8 @@ android {
         applicationId = "dev.kalle.leaf"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         testInstrumentationRunner = "dev.kalle.leaf.ReaderChecks"
     }
     buildFeatures { compose = true }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -16,7 +17,8 @@ import java.security.MessageDigest
 data class Book(val id: String, val uri: String, val root: String, val filename: String,
     val title: String, val author: String = "", val format: String = "epub", val cover: String = "",
     val modified: Long = 0, val size: Long = 0, val sourceFolder: String = "",
-    val catalog: BookInfo = BookInfo(), val metadataVersion: Int = 0)
+    val catalog: BookInfo = BookInfo(), val metadataVersion: Int = 0,
+    val phoneDiscovered: Boolean = false, val devicePath: String = "")
 
 data class Place(val chapter: Int = 0, val offset: Int = 0, val page: Int = 0,
     val pages: Int = 1, val chapters: Int = 1, val started: Boolean = false) {
@@ -44,6 +46,12 @@ class Library(val context: Context) {
     private var organization: Map<String, BookInfo> = emptyMap()
     private var undoOrganization: Map<String, BookInfo>? = null
     init {
+        if (!prefs.getBoolean("browse-scroll-migrated", false)) {
+            val key = "ALL:[]:" + prefs.getString("query", "").orEmpty()
+            prefs.edit().putInt("index:$key", prefs.getInt("scroll-index", 0))
+                .putInt("offset:$key", prefs.getInt("scroll-offset", 0))
+                .putBoolean("browse-scroll-migrated", true).apply()
+        }
         if (organizationFile.baseFile.exists()) runCatching {
             val json = organizationFile.openRead().bufferedReader().use { JSONObject(it.readText()) }
             organization = readOrganization(json.getJSONObject("current"))
@@ -66,6 +74,54 @@ class Library(val context: Context) {
     var importDraft: String
         get() = prefs.getString("import-draft", "").orEmpty()
         set(value) { prefs.edit().putString("import-draft", value).apply() }
+    val phoneSearchEnabled: Boolean get() = prefs.getBoolean("phone-search", false)
+
+    suspend fun scanPhone(progress: (Int, Int?) -> Unit = { _, _ -> }): PhoneInventory = withContext(Dispatchers.IO) {
+        lock.withLock {
+            check(PhoneDiscovery.hasAccess(context)) { "Phone search needs All files access." }
+            val volumes = PhoneDiscovery.volumes(context)
+            require(volumes.isNotEmpty()) { "No shared storage is currently available." }
+            var lastTick = 0L
+            val scanContext = kotlinx.coroutines.currentCoroutineContext()
+            val inventory = PhoneDiscovery.inventory(volumes) { count ->
+                scanContext.ensureActive()
+                val now = System.currentTimeMillis()
+                if (now - lastTick > 300) { lastTick = now; progress(count, null) }
+            }
+            check(PhoneDiscovery.hasAccess(context)) { "Phone search needs All files access." }
+            val oldById = books.associateBy { it.id }
+            val found = inventory.files.sortedBy { it.second.name.lowercase() }.mapIndexed { index, (volume, file) ->
+                scanContext.ensureActive()
+                val id = PhoneDiscovery.id(volume, file)
+                val previous = oldById[id]
+                val book = if (previous != null && previous.modified == file.lastModified() && previous.size == file.length()) previous
+                else Book(id, Uri.fromFile(file).toString(), "phone:${volume.id}", file.name, file.nameWithoutExtension,
+                    modified = file.lastModified(), size = file.length())
+                val discovered = enrich(book.copy(uri = Uri.fromFile(file).toString(), root = "phone:${volume.id}",
+                    sourceFolder = file.parentFile!!.relativeTo(volume.directory).invariantSeparatorsPath,
+                    phoneDiscovered = true, devicePath = file.path))
+                progress(inventory.files.size, index + 1)
+                discovered
+            }
+            check(PhoneDiscovery.hasAccess(context)) { "Phone search needs All files access." }
+            val stillMounted = PhoneDiscovery.volumes(context).map { it.directory.path }.toSet()
+            val reconciled = inventory.copy(volumes = inventory.volumes.filter { it.directory.path in stillMounted })
+            val byId = found.associateBy { it.id }
+            scanContext.ensureActive()
+            val merged = books.mapNotNull { old -> byId[old.id] ?: old.takeUnless {
+                it.phoneDiscovered && PhoneDiscovery.canReconcile(it.devicePath, reconciled)
+            } } + found.filter { it.id !in oldById }
+            persist(merged); books = merged
+            prefs.edit().putBoolean("phone-search", true).commit()
+            inventory
+        }
+    }
+
+    private fun enrich(book: Book): Book = if (book.format != "epub" || book.metadataVersion >= 1) book else runCatching {
+        val epub = Epub.open(context, book)
+        book.copy(title = epub.title.ifBlank { book.title }, author = epub.author,
+            cover = epub.cover?.absolutePath.orEmpty(), catalog = epub.catalog, metadataVersion = 1)
+    }.getOrDefault(book)
 
     fun exportCollection(): String = CollectionJson.export(books, ::info)
     fun previewCollection(raw: String): CollectionImport = CollectionJson.parse(raw, books, ::info)
@@ -166,21 +222,15 @@ class Library(val context: Context) {
                             found += if (previous != null && previous.modified == c.getLong(3) && previous.size == c.getLong(4))
                                 previous.copy(uri = uri, root = root.toString(), sourceFolder = folders.joinToString("/"))
                             else Book(id, uri, root.toString(), name, name.substringBeforeLast('.'), format = format,
-                                modified = c.getLong(3), size = c.getLong(4), sourceFolder = folders.joinToString("/"))
+                                modified = c.getLong(3), size = c.getLong(4), sourceFolder = folders.joinToString("/"),
+                                phoneDiscovered = previous?.phoneDiscovered ?: false, devicePath = previous?.devicePath.orEmpty())
                         }
                     }
                 }
             }
             walk(DocumentsContract.getTreeDocumentId(root), 0, emptyList())
             // Only a successful complete scan replaces this root's contents.
-            val enriched = found.sortedBy { it.filename.lowercase() }.map { book ->
-                if (book.format != "epub" || book.metadataVersion >= 1) book
-                else runCatching {
-                    val epub = Epub.open(context, book)
-                    book.copy(title = epub.title.ifBlank { book.title }, author = epub.author,
-                        cover = epub.cover?.absolutePath.orEmpty(), catalog = epub.catalog, metadataVersion = 1)
-                }.getOrDefault(book) // One damaged book stays selectable with its own error on opening.
-            }
+            val enriched = found.sortedBy { it.filename.lowercase() }.map(::enrich)
             val byId = enriched.associateBy { it.id }
             val merged = books.mapNotNull { old -> byId[old.id] ?: old.takeIf { it.root != root.toString() } } +
                 enriched.filter { new -> books.none { it.id == new.id } }
@@ -197,7 +247,8 @@ class Library(val context: Context) {
         value.forEach { b -> json.put(JSONObject().put("id", b.id).put("uri", b.uri).put("root", b.root)
             .put("filename", b.filename).put("title", b.title).put("author", b.author).put("format", b.format)
             .put("cover", b.cover).put("modified", b.modified).put("size", b.size).put("sourceFolder", b.sourceFolder)
-            .put("metadataVersion", b.metadataVersion).put("catalog", CollectionJson.infoJson(b.catalog.copy(
+            .put("metadataVersion", b.metadataVersion).put("phoneDiscovered", b.phoneDiscovered).put("devicePath", b.devicePath)
+            .put("catalog", CollectionJson.infoJson(b.catalog.copy(
                 title = b.catalog.title.ifBlank { b.title }, authors = b.catalog.authors.ifEmpty { listOf(b.author).filter { it.isNotBlank() } })))) }
         val stream = disk.startWrite()
         try { stream.write(json.toString().toByteArray()); disk.finishWrite(stream) }
@@ -211,7 +262,8 @@ class Library(val context: Context) {
             Book(j.getString("id"), j.getString("uri"), j.getString("root"), j.getString("filename"),
                 j.getString("title"), j.optString("author"), j.optString("format", "epub"), j.optString("cover"),
                 j.optLong("modified"), j.optLong("size"), j.optString("sourceFolder"),
-                j.optJSONObject("catalog")?.let { CollectionJson.readInfo(it) } ?: BookInfo(), j.optInt("metadataVersion"))
+                j.optJSONObject("catalog")?.let { CollectionJson.readInfo(it) } ?: BookInfo(), j.optInt("metadataVersion"),
+                j.optBoolean("phoneDiscovered"), j.optString("devicePath"))
         } }
     }.getOrElse { loadError = "The saved library could not be read. Select your book folder to rebuild it."; emptyList() }
 

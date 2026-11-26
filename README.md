@@ -15,7 +15,9 @@ The APK is `dist/Leaf.apk`. The build uses JDK 21 and Android SDK 36. On this co
 
 ## Reading
 
-- Choose a book folder. Leaf searches all subfolders for EPUB and PDF files, with each file becoming its own book. Source files are never changed. Add more folders or refresh them from the library. Cancelling folder selection preserves the library.
+- Tap **Find EPUBs on this phone**. On Android 11+, allow Leaf's **All files access** in the system screen; returning starts the search. It searches mounted shared storage (including SD cards) for EPUBs, with each file becoming its own book. Repeat the action to discover new files. Android protects other apps' private storage; their internal libraries and cloud-only files cannot be searched. See [Android's access rules](https://developer.android.com/training/data-storage/manage-all-files).
+- Whole-phone discovery uses the same identities as Android's standard external-storage folder provider. Switching from a selected folder to phone-wide discovery keeps organization and reading positions. A complete successful rescan reconciles removed EPUBs; unavailable volumes and unreadable branches retain their saved books. Source files are never changed. Broad search includes EPUBs only.
+- **Collection menu → Add folder for EPUBs or PDFs** remains available for selected collections and PDFs. It searches all subfolders. Cancelling selection preserves the library. Folder refresh is also in that menu.
 - Tap a book to resume. Reopening Leaf restores the book or library you left. Each book retains its own text position/page, theme, text brightness, screen brightness, font choice, and text size/zoom. The library keeps search and scroll position. Changes save immediately.
 - Reading fills the screen, with no standing controls, title, page count or system bars. System bars can be temporarily revealed using Android's edge gesture. Cutouts remain clear of text.
 - Swipe left for the next page, right for the previous page, with a folded-sheet transition. Chapter boundaries are crossed automatically.
@@ -30,7 +32,7 @@ The APK is `dist/Leaf.apk`. The build uses JDK 21 and Android SDK 36. On this co
 
 The overview's collection menu includes **Export collection** and **Import organization**. Export can copy JSON or save a file. It includes book IDs, filenames, relative source folders, titles, authors, genres, and ordered series metadata. Its embedded instructions tell an LLM how to organize the collection and preserve identities. It contains no document access URIs, book text, reading positions or screen settings.
 
-1. Import your book folders. Refresh existing folders once to extract newly supported EPUB metadata: multiple creators, subjects, Calibre series/index and EPUB 3 series collection metadata.
+1. Find EPUBs on your phone, or import a selected folder. Refresh existing folders once to extract newly supported EPUB metadata: multiple creators, subjects, Calibre series/index and EPUB 3 series collection metadata.
 2. Choose **Export collection → Copy JSON** or **Save JSON**. Give it to an LLM and ask it to return the organized JSON using the instructions inside the export. Folder and author metadata can be wrong; uncertain facts should remain unclassified.
 3. Choose **Import organization**, paste the result or open its file, then **Review changes**. Review the affected books and apply. Invalid entries, unknown/duplicate IDs, invalid numbers and conflicting series orders reject the whole import. Partial collections are supported; omitted books and fields keep their current metadata.
 4. Browse **Series**, **Authors**, or **Genres** from the selector above the same book list. Series are nested and numerically ordered; books use numeric order including entries such as 2.5. A book can have several authors and genres. Books without metadata stay visible. Search includes the organization fields, and each browsing location retains its scroll position.

@@ -38,7 +38,7 @@ import org.json.JSONArray
 @Composable
 internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: ReadingStyle, busy: Boolean,
     problem: String?, onTheme: () -> Unit, onAdd: () -> Unit, onRefresh: () -> Unit,
-    onRepair: () -> Unit, onOpen: (Book) -> Unit) {
+    onRepair: () -> Unit, onOpen: (Book) -> Unit, onFind: () -> Unit, phoneStatus: String?, repairLabel: String) {
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
@@ -64,6 +64,13 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
     }
     BackHandler(path.isNotEmpty() && transfer == null) { navigate(mode, path.dropLast(1)) }
     val view = remember(books, mode, path, query, revision) { collectionView(books, library::info, mode, path, query) }
+    val pathLabel = remember(books, mode, path, revision) {
+        path.mapIndexed { index, name ->
+            if (mode != BrowseMode.SERIES) name else books.asSequence().map(library::info)
+                .filter { info -> info.seriesPath.take(index + 1).map { it.name } == path.take(index + 1) }
+                .mapNotNull { it.seriesPath.getOrNull(index) }.firstOrNull { it.number != null }?.label() ?: name
+        }.joinToString(" › ")
+    }
     val saveJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) scope.launch {
             try {
@@ -102,10 +109,10 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
                 Box {
                     SmallAction("Collection menu", "⋮", { menu = true })
                     DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surface) {
-                        DropdownMenuItem(text = { Text("Add folder") }, onClick = { menu = false; onAdd() }, enabled = !busy)
+                        DropdownMenuItem(text = { Text("Add folder for EPUBs or PDFs") }, onClick = { menu = false; onAdd() }, enabled = !busy)
                         if (library.roots.isNotEmpty()) DropdownMenuItem(text = { Text("Refresh folders") }, onClick = { menu = false; onRefresh() }, enabled = !busy)
                         if (books.isNotEmpty()) {
-                            HorizontalDivider()
+                            if (library.roots.isNotEmpty()) HorizontalDivider()
                             DropdownMenuItem(text = { Text("Export collection") }, onClick = { menu = false; transfer = "export"; transferError = null })
                             DropdownMenuItem(text = { Text("Import organization") }, onClick = {
                                 menu = false; snackbar.currentSnackbarData?.dismiss()
@@ -129,10 +136,10 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
                             onClick = { modes = false; navigate(option, emptyList()) }) }
                     }
                 }
-                if (path.isNotEmpty()) Text(path.joinToString(" › "), fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f))
             }
+            if (books.isNotEmpty() && path.isNotEmpty()) Text(pathLabel, fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
             if (showSearch) OutlinedTextField(query, { query = it; library.query = it },
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).focusRequester(searchFocus), singleLine = true,
                 placeholder = { Text("Title, author, genre or series") }, trailingIcon = {
@@ -142,12 +149,14 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
                 }, shape = RoundedCornerShape(16.dp))
             if (problem != null) Column {
                 Text(problem, color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = onRepair, enabled = !busy) { Text("Select folder") }
+                TextButton(onClick = onRepair, enabled = !busy) { Text(repairLabel) }
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (phoneStatus != null) Text(phoneStatus, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
             if (books.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                    Text("Choose a folder of EPUBs and PDFs.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Find EPUBs anywhere on this phone.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
                 val key = mode.name + ":" + JSONArray(path).toString() + ":" + query
@@ -185,8 +194,8 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
                 }
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.Center) {
-                FilledTonalButton(onClick = onAdd, enabled = !busy, contentPadding = PaddingValues(horizontal = 26.dp, vertical = 14.dp)) {
-                    Text(if (busy) "Finding books…" else if (books.isEmpty()) "Choose book folder" else "Add folder")
+                FilledTonalButton(onClick = onFind, enabled = !busy, contentPadding = PaddingValues(horizontal = 26.dp, vertical = 14.dp)) {
+                    Text(if (busy) "Finding books…" else "Find EPUBs on this phone")
                 }
             }
         }
@@ -198,34 +207,39 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
     if (transfer != null) ModalBottomSheet(onDismissRequest = { if (!working) transfer = null },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 24.dp).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
             Text(if (transfer == "export") "Export collection" else "Import organization", fontSize = 24.sp, fontWeight = FontWeight.Medium)
             if (transfer == "export") {
-                Text("Give this metadata JSON to an LLM, then import its organized JSON.", Modifier.padding(vertical = 16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = {
-                        val raw = library.exportCollection()
-                        if (raw.length > 400_000) transferError = "This collection is too large for the clipboard. Save a JSON file instead."
-                        else { clipboard.setPrimaryClip(ClipData.newPlainText("Leaf collection", raw)); transfer = null
-                            scope.launch { snackbar.showSnackbar("Collection JSON copied") } }
-                    }) { Text("Copy JSON") }
-                    OutlinedButton(onClick = { saveJson.launch("leaf-collection.json") },
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) { Text("Save JSON") }
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    Text("Give this metadata JSON to an LLM, then import its organized JSON.", Modifier.padding(vertical = 16.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(onClick = {
+                            val raw = library.exportCollection()
+                            if (raw.length > 400_000) transferError = "This collection is too large for the clipboard. Save a JSON file instead."
+                            else { clipboard.setPrimaryClip(ClipData.newPlainText("Leaf collection", raw)); transfer = null
+                                scope.launch { snackbar.showSnackbar("Collection JSON copied") } }
+                        }) { Text("Copy JSON") }
+                        OutlinedButton(onClick = { saveJson.launch("leaf-collection.json") },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) { Text("Save JSON") }
+                    }
                 }
             } else if (preview == null) {
-                Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TextButton(onClick = {
-                        val pasted = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                        if (pasted.length > 4_000_000) transferError = "Collection JSON exceeds 4 MB."
-                        else { draft = pasted; library.importDraft = draft; preview = null; transferError = null }
-                    }, enabled = !working) { Text("Paste JSON") }
-                    TextButton(onClick = { openJson.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, enabled = !working) { Text("Open JSON") }
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TextButton(onClick = {
+                            val pasted = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            if (pasted.isBlank()) transferError = "The clipboard has no JSON text."
+                            else if (pasted.length > 4_000_000) transferError = "Collection JSON exceeds 4 MB."
+                            else { draft = pasted; library.importDraft = draft; preview = null; transferError = null }
+                        }, enabled = !working) { Text("Paste JSON") }
+                        TextButton(onClick = { openJson.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, enabled = !working) { Text("Open JSON") }
+                    }
+                    OutlinedTextField(draft, { value ->
+                        if (value.length <= 4_000_000) { draft = value; library.importDraft = value; preview = null; transferError = null }
+                        else transferError = "Collection JSON exceeds 4 MB."
+                    }, label = { Text("Organized collection JSON") }, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6,
+                        shape = RoundedCornerShape(16.dp), enabled = !working)
                 }
-                OutlinedTextField(draft, { value ->
-                    if (value.length <= 4_000_000) { draft = value; library.importDraft = value; preview = null; transferError = null }
-                    else transferError = "Collection JSON exceeds 4 MB."
-                }, label = { Text("Organized collection JSON") }, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6,
-                    shape = RoundedCornerShape(16.dp), enabled = !working)
                 Button(onClick = {
                     working = true
                     scope.launch {
@@ -244,7 +258,7 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
                             "${parsed.changed} ${if (parsed.changed == 1) "book changes" else "books change"}", Modifier.weight(1f))
                         TextButton(onClick = { preview = null; transferError = null }, enabled = !working) { Text("Edit JSON") }
                     }
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                         items(books.filter { parsed.values[it.id]?.let { next -> next != library.info(it) } == true }, key = { it.id }) { book ->
                             val previous = library.info(book)
                             val next = parsed.values.getValue(book.id)

@@ -141,6 +141,9 @@ object CollectionJson {
             val entry = entries.optJSONObject(index) ?: error("Book ${index + 1} must be a JSON object.")
             val id = entry.optString("id")
             val b = byId[id] ?: error("Book ${index + 1} has an unknown id. Export this library again; nothing was changed.")
+            require(!entry.has("filename") || entry.opt("filename") == b.filename) {
+                "${b.title}: preserve the original filename field. Edit title to change its displayed name."
+            }
             require(!imported.containsKey(id)) { "${b.title} appears twice with the same id. Keep each id once." }
             require(entry.keys().asSequence().all { it in allowed }) { "${b.title} has an unknown field. Keep the export's field names." }
             imported[id] = try { readInfo(entry, info(b)) } catch (e: Exception) { error("${b.title}: ${e.message}") }

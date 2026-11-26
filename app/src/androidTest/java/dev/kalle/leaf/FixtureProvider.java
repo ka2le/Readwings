@@ -78,7 +78,10 @@ public class FixtureProvider extends ContentProvider {
             entry(zip,"META-INF/container.xml","<?xml version='1.0'?><container xmlns='urn:oasis:names:tc:opendocument:xmlns:container'><rootfiles><rootfile full-path='OEBPS/book.opf' media-type='application/oebps-package+xml'/></rootfiles></container>");
             StringBuilder manifest = new StringBuilder(), spine = new StringBuilder();
             for (int i=0; i<chapters; i++) { manifest.append("<item id='c"+i+"' href='chapter"+i+".xhtml' media-type='application/xhtml+xml'/>"); spine.append("<itemref idref='c"+i+"'/>"); }
-            entry(zip,"OEBPS/book.opf","<package xmlns='http://www.idpf.org/2007/opf' version='3.0' unique-identifier='id'><metadata xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:title>"+title+"</dc:title><dc:creator>Alex Rowan</dc:creator><dc:identifier id='id'>leaf-check</dc:identifier></metadata><manifest>"+manifest+"</manifest><spine>"+spine+"</spine></package>");
+            String seriesMetadata = chapters == 3
+                ? "<meta name='calibre:series' content='Embedded series'/><meta name='calibre:series_index' content='1.5'/>"
+                : "<meta property='belongs-to-collection' id='series'>Embedded collection</meta><meta refines='#series' property='collection-type'>series</meta><meta refines='#series' property='group-position'>3</meta>";
+            entry(zip,"OEBPS/book.opf","<package xmlns='http://www.idpf.org/2007/opf' version='3.0' unique-identifier='id'><metadata xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:title>"+title+"</dc:title><dc:creator>Alex Rowan</dc:creator><dc:subject>Speculative fiction</dc:subject><dc:identifier id='id'>leaf-check</dc:identifier>"+seriesMetadata+"</metadata><manifest>"+manifest+"</manifest><spine>"+spine+"</spine></package>");
             for (int i=0; i<chapters; i++) {
                 StringBuilder paragraphs = new StringBuilder();
                 for (int p=0; p<71; p++) paragraphs.append("<p>Passage "+p+". The room was quiet, and the last of the afternoon light rested on the open book. There was no need to hurry. Each page held a little more of the world, a path that could be found again, even after a long time away. She turned the page and began to read.</p>");
