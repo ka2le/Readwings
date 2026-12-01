@@ -1,0 +1,5 @@
+ZONOS3-Mini by Zyphra (Apache 2.0). Model and voice sources: https://huggingface.co/Zyphra/ZONOS3-Mini
+Inference runtime: https://github.com/Zyphra/zonos3-mini (a50e14117d99181ba7f28047b451ba03ba1a09a9).
+ggml by Georgi Gerganov and contributors (MIT). https://github.com/ggml-org/ggml
+Literata by TypeTogether; EB Garamond by Georg Duffner and Octavio Pardo (SIL OFL).
+Vendored nlohmann/json and pocketfft retain copyright/license notices in their source headers.

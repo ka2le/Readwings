@@ -6,7 +6,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,6 +29,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
@@ -34,11 +44,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: ReadingStyle, busy: Boolean,
     problem: String?, onTheme: () -> Unit, onAdd: () -> Unit, onRefresh: () -> Unit,
-    onRepair: () -> Unit, onOpen: (Book) -> Unit, onFind: () -> Unit, phoneStatus: String?, repairLabel: String) {
+    onRepair: () -> Unit, onOpen: (Book) -> Unit, onFind: () -> Unit, phoneStatus: String?, repairLabel: String,
+    onSettings: () -> Unit, haptics: Haptics, showSettings: Boolean = false, onCloseSettings: () -> Unit = {},
+    settings: @Composable (@Composable ColumnScope.() -> Unit) -> Unit = {}) {
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
@@ -48,8 +60,12 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
     var path by remember { mutableStateOf(library.browsePath) }
     var revision by remember { mutableIntStateOf(0) }
     var showSearch by remember { mutableStateOf(query.isNotEmpty()) }
-    var menu by remember { mutableStateOf(false) }
-    var modes by remember { mutableStateOf(false) }
+    var browserRequest by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var requestCount by remember { mutableIntStateOf(0) }
+    var browserContext by remember { mutableStateOf(library.activeShelf != null || library.browseSection != "books") }
+    var navigationVersion by remember { mutableIntStateOf(0) }
+    var shelfEditing by remember { mutableStateOf(false) }
+    val compactShelfEditor = shelfEditing && WindowInsets.isImeVisible
     var transfer by remember { mutableStateOf<String?>(null) }
     var transferError by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
@@ -60,6 +76,7 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
     var requestFocus by remember { mutableIntStateOf(0) }
     LaunchedEffect(requestFocus) { if (requestFocus > 0) searchFocus.requestFocus() }
     fun navigate(nextMode: BrowseMode, nextPath: List<String>) {
+        navigationVersion++
         mode = nextMode; path = nextPath; library.browseMode = nextMode; library.browsePath = nextPath
     }
     BackHandler(path.isNotEmpty() && transfer == null) { navigate(mode, path.dropLast(1)) }
@@ -100,108 +117,144 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
             finally { working = false }
         }
     }
+    var copying by remember { mutableStateOf(false) }
+    var copyStatus by remember { mutableStateOf<String?>(null) }
+    var moveTarget by remember { mutableStateOf<android.net.Uri?>(null) }
+    fun performMove(uri: android.net.Uri) { scope.launch {
+        copying = true; copyStatus = "Moving books…"; moveTarget = null
+        try {
+            val result = library.moveToFolder(uri) { n, total -> scope.launch { copyStatus = "$n of $total books gathered" } }
+            copyStatus = "${result.moved} books now read from the new folder." +
+                if (result.originalsKept > 0) " ${result.originalsKept} originals could not be removed." else " Originals removed after verification."
+        } catch (e: Exception) { copyStatus = e.message ?: "Could not move books. Unverified sources were kept." }
+        finally { copying = false }
+    } }
+    val copyFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) try {
+            context.contentResolver.takePersistableUriPermission(uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            moveTarget = uri; copyStatus = null
+        } catch (e: Exception) { copyStatus = e.message ?: "This folder did not grant write access. Choose a writable folder." }
+    }
+    val colors = MaterialTheme.colorScheme
+    val androidView = LocalView.current
+    var shelfView by remember { mutableStateOf(library.shelfView) }
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().widthIn(max = 860.dp).padding(horizontal = 20.dp)) {
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Books", fontSize = 30.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                if (books.isNotEmpty()) SmallAction("Search books", "⌕", { showSearch = true; requestFocus++ })
-                SmallAction(if (style.dark) "Use light theme" else "Use dark theme", if (style.dark) "☼" else "☾", onTheme)
-                Box {
-                    SmallAction("Collection menu", "⋮", { menu = true })
-                    DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surface) {
-                        DropdownMenuItem(text = { Text("Add folder for EPUBs or PDFs") }, onClick = { menu = false; onAdd() }, enabled = !busy)
-                        if (library.roots.isNotEmpty()) DropdownMenuItem(text = { Text("Refresh folders") }, onClick = { menu = false; onRefresh() }, enabled = !busy)
-                        if (books.isNotEmpty()) {
-                            if (library.roots.isNotEmpty()) HorizontalDivider()
-                            DropdownMenuItem(text = { Text("Export collection") }, onClick = { menu = false; transfer = "export"; transferError = null })
-                            DropdownMenuItem(text = { Text("Import organization") }, onClick = {
-                                menu = false; snackbar.currentSnackbarData?.dismiss()
-                                transfer = "import"; transferError = null; preview = null
-                            })
+        Column(Modifier.fillMaxSize().safeDrawingPadding().widthIn(max = 860.dp).padding(horizontal = 20.dp)
+            .then(if (showSettings) Modifier.clearAndSetSemantics { } else Modifier)) {
+            // One quiet row: where you are in the collection on the left, search and settings on the right.
+            if (!compactShelfEditor) Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.Bottom) {
+                    if (books.isNotEmpty()) BrowseMode.entries.filter { it != BrowseMode.GENRES }.forEach { option ->
+                        val chosen = !browserContext && option == mode && path.isEmpty()
+                        val inside = !browserContext && option == mode && path.isNotEmpty()
+                        Column(Modifier.width(IntrinsicSize.Max).clip(RoundedCornerShape(4.dp))
+                            .clickable { if (browserContext || option != mode || path.isNotEmpty()) { haptics.play(androidView, Haptics.Kind.TOGGLE); navigate(option, emptyList()) } }
+                            .semantics { selected = !browserContext && option == mode; role = Role.Tab }
+                            .padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 6.dp)) {
+                            Text(option.label, style = MaterialTheme.typography.titleMedium, maxLines = 1,
+                                color = if (chosen || inside) colors.onSurface else colors.onSurfaceVariant)
+                            // The chosen place is underlined with a single brush stroke, like the birds in the icon.
+                            Canvas(Modifier.fillMaxWidth().padding(top = 3.dp).height(5.dp)) {
+                                if (chosen || inside) drawPath(brushStroke(Offset(0f, size.height * .7f), Offset(size.width * .3f, size.height * .05f),
+                                    Offset(size.width * .72f, size.height * .25f), Offset(size.width, size.height * .5f), size.height),
+                                    colors.primary.copy(alpha = if (chosen) 1f else .5f))
+                            }
                         }
-                        if (library.canUndoOrganization) DropdownMenuItem(text = { Text("Undo last organization import") }, onClick = {
-                            menu = false
-                            scope.launch { library.undoCollectionImport(); revision++; snackbar.showSnackbar("Previous organization restored") }
-                        })
                     }
                 }
+                if (books.isNotEmpty()) IconAction("Search books", LeafIcons.Search, { showSearch = true; requestFocus++ })
+                IconAction("Settings", LeafIcons.Cog, onSettings)
             }
-            if (books.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (path.isNotEmpty()) SmallAction("Back to ${path.dropLast(1).lastOrNull() ?: mode.label}", "‹", { navigate(mode, path.dropLast(1)) })
-                Box {
-                    TextButton(onClick = { modes = true }) { Text(mode.label + " ▾") }
-                    DropdownMenu(modes, { modes = false }, containerColor = MaterialTheme.colorScheme.surface) {
-                        BrowseMode.entries.forEach { option -> DropdownMenuItem(text = { Text(option.label) },
-                            modifier = Modifier.semantics { selected = option == mode },
-                            onClick = { modes = false; navigate(option, emptyList()) }) }
-                    }
-                }
+            if (books.isNotEmpty() && path.isNotEmpty() && !browserContext && !compactShelfEditor) Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconAction("Back to ${path.dropLast(1).lastOrNull() ?: mode.label}", LeafIcons.Back, { navigate(mode, path.dropLast(1)) })
+                Text(pathLabel, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f))
             }
-            if (books.isNotEmpty() && path.isNotEmpty()) Text(pathLabel, fontSize = 14.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
-            if (showSearch) OutlinedTextField(query, { query = it; library.query = it },
+            if (showSearch && !compactShelfEditor) OutlinedTextField(query, { query = it; library.query = it },
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).focusRequester(searchFocus), singleLine = true,
+                leadingIcon = { Icon(LeafIcons.Search, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant) },
                 placeholder = { Text("Title, author, genre or series") }, trailingIcon = {
                     TextButton(onClick = {
                         if (query.isEmpty()) showSearch = false else { query = ""; library.query = ""; searchFocus.requestFocus() }
                     }) { Text(if (query.isEmpty()) "Close" else "Clear") }
-                }, shape = RoundedCornerShape(16.dp))
-            if (problem != null) Column {
-                Text(problem, color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = onRepair, enabled = !busy) { Text(repairLabel) }
+                }, shape = RoundedCornerShape(4.dp), colors = OutlinedTextFieldDefaults.colors(
+                    unfocusedContainerColor = colors.surfaceContainerLow, focusedContainerColor = colors.surfaceContainerLow,
+                    unfocusedBorderColor = colors.outlineVariant))
+            if (problem != null) Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(18.dp))
+                .background(colors.secondaryContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text(problem, color = colors.onSecondaryContainer, style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = onRepair, enabled = !busy, contentPadding = PaddingValues(0.dp)) { Text(repairLabel) }
             }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (phoneStatus != null) Text(phoneStatus, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(50)),
+                trackColor = colors.surfaceContainerHighest)
+            if (phoneStatus != null) Text(phoneStatus, color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
-            if (books.isEmpty()) {
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                    Text("Find EPUBs anywhere on this phone.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } else {
-                val key = mode.name + ":" + JSONArray(path).toString() + ":" + query
-                key(key) {
-                    val saved = remember(key) { library.browseScroll(key) }
-                    val list = rememberLazyListState(saved.first, saved.second)
-                    LaunchedEffect(list) { snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }
-                        .collect { (index, offset) -> library.saveBrowseScroll(key, index, offset) } }
-                    LazyColumn(state = list, modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
-                        items(view.groups, key = { "group:${it.name}" }) { group ->
-                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                .clickable(onClickLabel = "Browse ${group.name}") { navigate(mode, path + group.name) }.padding(vertical = 20.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(group.label, fontSize = 21.sp, fontWeight = FontWeight.Medium)
-                                    Text("${group.count} ${if (group.count == 1) "book" else "books"}", fontSize = 13.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Text("›", fontSize = 26.sp, color = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                        if (view.groups.isEmpty() && view.books.isEmpty()) item {
-                            Text(if (query.isBlank()) "No books here." else "No books match “$query” here.", Modifier.padding(vertical = 24.dp))
-                        }
-                        if (view.groups.isNotEmpty() && view.books.isNotEmpty()) item {
-                            Text(when (mode) { BrowseMode.SERIES -> if (path.isEmpty()) "Outside a series" else "Books in ${path.last()}"; BrowseMode.AUTHORS -> "Author unknown";
-                                BrowseMode.GENRES -> "Genre unknown"; else -> "Books" }, Modifier.padding(top = 16.dp),
-                                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        items(view.books, key = { "book:${it.id}" }) { book ->
-                            BookRow(book, library.place(book.id), library.info(book), showSeries = mode != BrowseMode.SERIES,
-                                onOpen = { onOpen(library.readingBook(book)) })
-                        }
+            moveTarget?.let { target ->
+                val sources = library.books.filter { it.id !in library.shelves.layout.removed }
+                val name = runCatching { android.provider.DocumentsContract.getTreeDocumentId(target) }.getOrDefault(target.toString())
+                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    Text("Gather into $name", style = MaterialTheme.typography.titleMedium)
+                    Text("Folder shelves → author or title → series/subseries. Readwing will read the verified files here, then remove their originals.",
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    Row {
+                        TextButton(onClick = { performMove(target) }, enabled = sources.isNotEmpty()) { Text("Move ${sources.size} books") }
+                        TextButton(onClick = { moveTarget = null }) { Text("Cancel") }
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.Center) {
-                FilledTonalButton(onClick = onFind, enabled = !busy, contentPadding = PaddingValues(horizontal = 26.dp, vertical = 14.dp)) {
-                    Text(if (busy) "Finding books…" else "Find EPUBs on this phone")
+            if (copyStatus != null) Text(copyStatus!!, color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
+            if (books.isEmpty()) {
+                Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    EmptyShelf()
+                    Text("No books yet", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 24.dp))
+                    TextButton(onClick = onFind, enabled = !busy) { Text("Find EPUBs on this phone") }
+                    TextButton(onClick = onAdd, enabled = !busy) { Text("Add a folder") }
                 }
-            }
+            } else CollectionBrowser(library.books, library, mode, path, query, shelfView, revision, haptics, { if (!copying) onOpen(it) },
+                ::navigate, Modifier.weight(1f), onContextChange = { browserContext = it }, navigationVersion = navigationVersion, onEditingChange = { shelfEditing = it },
+                request = browserRequest)
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 94.dp)) { data ->
-            Snackbar(data, containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer, actionColor = MaterialTheme.colorScheme.primary)
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 12.dp)) { data ->
+            Snackbar(data, containerColor = colors.inverseSurface, shape = RoundedCornerShape(4.dp),
+                contentColor = colors.inverseOnSurface, actionColor = colors.primaryContainer)
+        }
+        // Settings opens over the library, which stays as it was underneath: the collection's own
+        // actions live here, next to appearance and reading feel.
+        if (showSettings) Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
+            settings {
+                fun request(kind: String) { onCloseSettings(); requestCount++; browserRequest = kind to requestCount }
+                if (books.isNotEmpty()) {
+                    SectionLabel("Collection", Modifier.padding(top = 28.dp))
+                    SettingsRow("Favourites") { request("favourites") }
+                    SettingsRow("Possible duplicates") { request("copies") }
+                    SettingsRow("New shelf") { request("new-shelf") }
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                        shelfView = !shelfView; library.shelfView = shelfView; haptics.play(androidView, Haptics.Kind.TOGGLE)
+                    }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Books on shelves", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Switch(shelfView, { shelfView = it; library.shelfView = it; haptics.play(androidView, Haptics.Kind.TOGGLE) },
+                            modifier = Modifier.padding(start = 12.dp))
+                    }
+                }
+                SectionLabel("Library", Modifier.padding(top = 28.dp))
+                SettingsRow(if (busy) "Finding books…" else "Find EPUBs on this phone", enabled = !busy) { onCloseSettings(); onFind() }
+                SettingsRow("Add a folder", enabled = !busy) { onCloseSettings(); onAdd() }
+                if (library.roots.isNotEmpty()) SettingsRow("Refresh folders", enabled = !busy) { onCloseSettings(); onRefresh() }
+                if (books.isNotEmpty()) {
+                    SettingsRow("Gather books into one folder", enabled = !copying && !busy) {
+                        onCloseSettings(); copyFolder.launch(null) }
+                    SettingsRow("Export collection") {
+                        onCloseSettings(); transfer = "export"; transferError = null }
+                    SettingsRow("Import organization") {
+                        onCloseSettings(); snackbar.currentSnackbarData?.dismiss(); transfer = "import"; transferError = null; preview = null }
+                }
+                if (library.canUndoOrganization) SettingsRow("Undo last organization import") {
+                    onCloseSettings(); scope.launch { library.undoCollectionImport(); revision++; snackbar.showSnackbar("Previous organization restored") } }
+            }
         }
     }
     if (transfer != null) ModalBottomSheet(onDismissRequest = { if (!working) transfer = null },
@@ -216,10 +269,10 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
                         Button(onClick = {
                             val raw = library.exportCollection()
                             if (raw.length > 400_000) transferError = "This collection is too large for the clipboard. Save a JSON file instead."
-                            else { clipboard.setPrimaryClip(ClipData.newPlainText("Leaf collection", raw)); transfer = null
+                            else { clipboard.setPrimaryClip(ClipData.newPlainText("Readwing collection", raw)); transfer = null
                                 scope.launch { snackbar.showSnackbar("Collection JSON copied") } }
                         }) { Text("Copy JSON") }
-                        OutlinedButton(onClick = { saveJson.launch("leaf-collection.json") },
+                        OutlinedButton(onClick = { saveJson.launch("readwing-collection.json") },
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) { Text("Save JSON") }
                     }
                 }

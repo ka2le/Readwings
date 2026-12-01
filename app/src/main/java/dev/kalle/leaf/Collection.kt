@@ -14,7 +14,8 @@ fun BookInfo.seriesLabel(): String = seriesPath.joinToString(" › ") { it.label
     (bookNumber?.let { " · Book ${seriesNumber(it)}" } ?: "")
 
 enum class BrowseMode(val label: String) { ALL("All books"), SERIES("Series"), AUTHORS("Authors"), GENRES("Genres") }
-data class CollectionGroup(val name: String, val label: String, val count: Int, val order: Double? = null)
+data class CollectionGroup(val name: String, val label: String, val count: Int, val order: Double? = null,
+    val sample: List<Book> = emptyList())
 data class CollectionView(val groups: List<CollectionGroup>, val books: List<Book>)
 
 /** One hierarchy over the same book objects, with independent author/genre memberships. */
@@ -49,7 +50,7 @@ fun collectionView(books: List<Book>, info: (Book) -> BookInfo, mode: BrowseMode
     val groups = grouped.map { (name, members) ->
         val part = if (mode == BrowseMode.SERIES) members.mapNotNull { info(it).seriesPath.getOrNull(path.size) }
             .firstOrNull { it.number != null } else null
-        CollectionGroup(name, part?.label() ?: name, members.size, part?.number)
+        CollectionGroup(name, part?.label() ?: name, members.size, part?.number, members.take(9))
     }.sortedWith(compareBy<CollectionGroup> { it.order ?: Double.MAX_VALUE }.thenBy { it.name.lowercase() })
     val ordered = direct.sortedWith { a, b ->
         val ai = info(a); val bi = info(b)
@@ -131,7 +132,7 @@ object CollectionJson {
         val clean = raw.trim().let { text -> if (text.startsWith("```"))
             text.substringAfter('\n').substringBeforeLast("```").trim() else text }
         val root = try { JSONObject(clean) } catch (_: Exception) { error("This is not valid JSON. Paste the complete JSON object returned by the LLM.") }
-        require(root.optString("schema") == SCHEMA && root.optInt("version") == 1) { "Use a Leaf collection export (schema leaf.collection, version 1)." }
+        require(root.optString("schema") == SCHEMA && root.optInt("version") == 1) { "Use a Readwing collection export (schema leaf.collection, version 1)." }
         val entries = root.optJSONArray("books") ?: error("The JSON needs a books array.")
         require(entries.length() > 0) { "The books array is empty." }
         val byId = books.associateBy { it.id }

@@ -1,0 +1,138 @@
+package dev.kalle.leaf
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
+
+private fun percentage(value: Float) = ((value * 1000).roundToInt() / 10f).toString().removeSuffix(".0")
+
+/** One navigation surface; page numbers follow the reader's current pagination. */
+@Composable
+internal fun ReadingContents(place: Place, isPdf: Boolean, chapters: List<String>, availableHeight: Dp,
+    onPage: (Int) -> Unit, onProgress: (Float) -> Unit, onChapter: (Int) -> Unit,
+    bookPages: BookPages = BookPages(), onRetryPages: () -> Unit = {}) {
+    val colors = MaterialTheme.colorScheme
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    var percent by remember { mutableStateOf(percentage(place.fraction)) }
+    val totalPages=if(isPdf) place.pages else bookPages.total
+    val currentPage=if(isPdf) place.page+1 else bookPages.page(place.chapter,place.page)
+    var page by remember { mutableStateOf(currentPage?.toString().orEmpty()) }
+    var percentEdited by remember { mutableStateOf(false) }
+    var pageEdited by remember { mutableStateOf(false) }
+    LaunchedEffect(place, bookPages, percentEdited, pageEdited) {
+        if (!percentEdited) percent = percentage(place.fraction)
+        if (!pageEdited) page = currentPage?.toString().orEmpty()
+    }
+    var percentFocused by remember { mutableStateOf(false) }
+    var pageFocused by remember { mutableStateOf(false) }
+    val fieldColors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent,
+        unfocusedContainerColor = Color.Transparent, errorContainerColor = Color.Transparent)
+    val percentValue = percent.replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() && it in 0f..100f }
+    val pageValue = page.toIntOrNull()?.takeIf { totalPages!=null && it in 1..totalPages }
+    fun finish() { percentEdited = false; pageEdited = false; focus.clearFocus(); keyboard?.hide() }
+    fun goPercent() {
+        percent.replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() && it in 0f..100f }
+            ?.let { onProgress(it / 100); finish() }
+    }
+    fun goPage() { page.toIntOrNull()?.takeIf { totalPages!=null && it in 1..totalPages }?.let { onPage(it - 1); finish() } }
+
+    TextField(percent, { percentEdited = true; percent = it }, modifier = Modifier.fillMaxWidth().onFocusChanged { percentFocused = it.isFocused }
+        .semantics {
+            contentDescription = "Book percentage"
+            if (!isPdf && !bookPages.ready) stateDescription = "Estimated by section"
+        }, colors = fieldColors,
+        label = { Text("Book position") }, suffix = { Text("%") }, singleLine = true,
+        prefix = if (!isPdf && !bookPages.ready) ({ Text("≈") }) else null,
+        isError = percent.isNotEmpty() && percentValue == null,
+        supportingText = if (percentValue == null && percent.isNotEmpty()) ({ Text("Enter 0–100") })
+            else null,
+        trailingIcon = if (percentValue != null && (percentFocused || percent != percentage(place.fraction))) ({
+            TextButton(onClick = ::goPercent,
+                modifier = Modifier.semantics { contentDescription = "Go to percentage" }) { Text("Go") }
+        }) else null,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Go),
+        keyboardActions = KeyboardActions(onGo = { goPercent() }))
+    Slider((percentValue ?: (place.fraction * 100)).coerceIn(0f, 100f), { percentEdited = true; percent = percentage(it / 100) },
+        onValueChangeFinished = ::goPercent, valueRange = 0f..100f,
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Book position slider" })
+    TextField(page, { pageEdited = true; page = it }, modifier = Modifier.fillMaxWidth().onFocusChanged { pageFocused = it.isFocused }
+        .semantics { contentDescription = if(isPdf) "Page number" else "Book page number" },
+        colors = fieldColors,
+        label = { Text(if(isPdf) "Page" else "Book page") },
+        suffix = if(totalPages!=null) ({ Text("/ $totalPages") }) else null, singleLine = true, enabled=totalPages!=null,
+        isError = totalPages!=null && page.isNotEmpty() && pageValue == null,
+        supportingText = when {
+            !isPdf && totalPages==null -> ({ Text(if(bookPages.error!=null) "Book page count unavailable" else "Counting book pages · ${bookPages.counted}/${chapters.size}") })
+            pageValue==null && page.isNotEmpty() -> ({ Text("Enter 1–$totalPages") })
+            else -> null
+        },
+        trailingIcon = if (pageValue != null && (pageFocused || page != currentPage?.toString())) ({
+            TextButton(onClick = ::goPage,
+                modifier = Modifier.semantics { contentDescription = "Go to page" }) { Text("Go") }
+        }) else null,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+        keyboardActions = KeyboardActions(onGo = { goPage() }))
+
+    if(!isPdf && bookPages.error!=null) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+        Text(bookPages.error,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=colors.error)
+        TextButton(onClick=onRetryPages) { Text("Retry") }
+    }
+    if (!isPdf && chapters.isNotEmpty()) {
+        val chapterList = rememberLazyListState(initialFirstVisibleItemIndex = place.chapter.coerceIn(chapters.indices))
+        LaunchedEffect(place.chapter) { chapterList.animateScrollToItem(place.chapter.coerceIn(chapters.indices)) }
+        val pageWidth = maxOf(42.dp, with(LocalDensity.current) { (((bookPages.total?.toString()?.length ?: 4) + 2) * 7).sp.toDp() })
+        LazyColumn(state = chapterList, modifier = Modifier.fillMaxWidth()
+            .heightIn(max = availableHeight * .48f).padding(top = 6.dp)) {
+            items(chapters.indices.toList(), key = { it }) { index ->
+                val current = index == place.chapter
+                val startPage = bookPages.page(index, 0)
+                val start = percentage(if(bookPages.ready) bookPages.sectionPages.take(index).sum().toFloat()/bookPages.total!! else index.toFloat()/chapters.size)
+                Row(Modifier.fillMaxWidth().heightIn(min = 34.dp).clip(RoundedCornerShape(7.dp))
+                    .background(if (current) colors.primaryContainer else Color.Transparent)
+                    .clickable { finish(); onChapter(index) }.semantics {
+                        selected = current
+                        contentDescription = "${chapters[index]}, page ${startPage?.toString() ?: "being counted"}"
+                        stateDescription = "Starts at $start% of book"
+                    }.padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(chapters[index], modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                        color = if (current) colors.onPrimaryContainer else colors.onSurface,
+                        fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal)
+                    Text("p.${startPage?.toString() ?: "…"}", modifier = Modifier.padding(start = 8.dp).width(pageWidth),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), textAlign = TextAlign.End, maxLines = 1,
+                        color = if (current) colors.onPrimaryContainer else colors.onSurfaceVariant)
+                    Text("$start%", modifier = Modifier.padding(start = 8.dp).widthIn(min = 42.dp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), textAlign = TextAlign.End, maxLines = 1,
+                        color = if (current) colors.onPrimaryContainer else colors.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}

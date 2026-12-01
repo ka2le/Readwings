@@ -8,14 +8,25 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "dev.kalle.leaf"
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        externalNativeBuild { cmake { cppFlags += "-O3"; arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
         minSdk = 28
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 9
+        versionName = "0.6.0"
         testInstrumentationRunner = "dev.kalle.leaf.ReaderChecks"
     }
+    ndkVersion = "28.2.13676358"
+    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.31.6" } }
     buildFeatures { compose = true }
     signingConfigs.getByName("debug") { storeFile = rootProject.file(".signing/debug.keystore") }
+    buildTypes {
+        getByName("release") {
+            // Preserve installed-app updates and the companion app's certificate trust.
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -31,4 +42,5 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

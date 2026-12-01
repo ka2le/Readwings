@@ -1,0 +1,150 @@
+{
+  "revision": "2921b8821772b0bd10a04456863d21abf9d2f283",
+  "files": [
+    {
+      "path": "gguf/backbone-ptq.gguf",
+      "sha256": "66fceb6d73a8c30bde80249e4112bb308380ab7f3384fa11c8e4048115e4ceec",
+      "size": 663150624
+    },
+    {
+      "path": "gguf/voices/English/Cillian_en-Irish_M_1.embedding.npy",
+      "sha256": "f3125fae2f679fb5c8128d308ddd02986fd7d914975d17cc6dadf9eb130b1061",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/English/Imogen_en-British_F_1.embedding.npy",
+      "sha256": "683424b91faeade48c8a92e05e1c3679366abbba443ef62eccba8dc40de48e9e",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/English/Jett_en-energetic_M_1.embedding.npy",
+      "sha256": "624b749d220dac7fdcda479b1964cb8f7de58c838c1357f2f0161dac06e34f48",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/English/Morgana_en-witch_F_1.embedding.npy",
+      "sha256": "a817387697c43138639aa1e52a9e42d9f3a629655e0faea5ac8565eb8e57c091",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/English/Rupert_en-British_M_1.embedding.npy",
+      "sha256": "0c68e699376dbafdc1ab0fadc133f48e7df9cb33b3a7b80b05f42c5c0aad8fa7",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/English/Sakura_en-anime_F_1.embedding.npy",
+      "sha256": "daf3e82d2e6f2ce2fe90c73473a312a721295ae7f85763f99c87ee2f861063a9",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/English/Savannah_en-American_F_1.embedding.npy",
+      "sha256": "dd81587e66f96fb62da47ef13d5d867de464ca386a83f01b4403cdd19629ca6c",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/English/Thaddeus_en-announcervoice_M_1.embedding.npy",
+      "sha256": "fc8e21356730988aa20da70123991404345e0bdbfe3afe31e6371d8d93095461",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/English/Willow_en-asrm_F_1.embedding.npy",
+      "sha256": "6ebb84309f21f1dcbe6371e2355dc98f8ee3d0aee5850c305d06a73fe0a7c222",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/English/Wyatt_en-American_M_1.embedding.npy",
+      "sha256": "b39d377b653ebaca6bbd4ecd13c382fe16d81f0cfae27217d9b626e5589a0511",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/French/Gaspard_fr_M_1.embedding.npy",
+      "sha256": "6e19a9a545af6a263c00b997368d8396ff8abc761b53dce2a6d4df735f0766e9",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/German/Liesel_de_F_1.embedding.npy",
+      "sha256": "2d44e40f8c1f43fcabaabf301e14bfc48325bf4596cb04e076d662d8b2724c5d",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/German/Wolfgang_de_M_1.embedding.npy",
+      "sha256": "3a0e305b2789f79b843d96628b275b5d8f3f877f89c80e87fe57bf6078901467",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Hindi/Ananya_hi_F_1.embedding.npy",
+      "sha256": "f7acf756273d86131de701d51b25a7e0b3323d724b7e98a0c890fcf176f85a14",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Hindi/Arjun_hi_M_1.embedding.npy",
+      "sha256": "9cb0eb4cc81b79acadedb173e1fbbc0203bf71ea9ae66e56bd76393386f25815",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Italian/Ginevra_it_F_1.embedding.npy",
+      "sha256": "950ecf44f57fd053effd83c65f7f35059df0dcd1bb99dbc197b6649507171621",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Italian/Lorenzo_it_M_1.embedding.npy",
+      "sha256": "a355bb33b907130985b74eae3fa05e4aa19d7fe7233f26c0416afad0726c2367",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Korean/Minjun_ko_M_1.embedding.npy",
+      "sha256": "ab3d9c60c3f36080fd7e9eebd20c8ece42059236dd83f19980e5e4dbca94fc4e",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Korean/Seoyeon_ko_F_1.embedding.npy",
+      "sha256": "dddb6aa68c3febe83ca656c959f4d78246c72e011cde72c3745d1a46a37d8345",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Mandarin Chinese/Haoran_zh-energetic_M_1.embedding.npy",
+      "sha256": "b056f91bcbf4ffda432459f8c6a80b37cdc98cd82fd296e29cf2584325809c6c",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Mandarin Chinese/Meilin_zh-energetic_F_1.embedding.npy",
+      "sha256": "8430a2852291d874f327666d05bd15ee854a009cc54b9d3cdba9005d6bc7f59b",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Portuguese/Leonor_pt_F_1.embedding.npy",
+      "sha256": "c4074805d713ac20444253f1b98f814b7f27c43b6ab29bb2f0feeaaae8f7e4b2",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Portuguese/Thiago_pt_M_1.embedding.npy",
+      "sha256": "fd1eee487091ef60636fe08cbafc15133c34a3f697629e1057e749c5b9893dc0",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Spanish/Rodrigo_es_M_1.embedding.npy",
+      "sha256": "0305b7ab40d5d4a1df07ed7aa1c164f64ede1ac4b6250fa56383b4c3ae03e1e1",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Spanish/Ximena_es_F_1.embedding.npy",
+      "sha256": "b9cc1284c52003705619b37f2c25c59e170d2c70650af39e5692b2fe91782bd6",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Telugu/Chaitanya_te_M_1.embedding.npy",
+      "sha256": "ca818012cf5656d12eb3bccdfad4086831a6a892f8e7bf2277ca11bf921e5eb7",
+      "size": 896
+    },
+    {
+      "path": "gguf/voices/Telugu/Sravya_te_F_1.embedding.npy",
+      "sha256": "a62e330ccfe900dbc4caac3e57d661adf284da8c967072dbe91bab154df79c0f",
+      "size": 896
+    },
+    {
+      "path": "gguf/zac-keep2.gguf",
+      "sha256": "834e5b70b88294afc3c702a478487e0664dcc6b574c16fc6167d72444aabeafd",
+      "size": 452325440
+    }
+  ]
+}

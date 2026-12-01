@@ -7,3 +7,18 @@ local.properties
 .tools/
 dist/
 *.iml
+**/.cxx/
+.codex-attachments/
+*.log
+hs_err_pid*
+replay_pid*
+desktop.ini
+.folder.ico
+*.keystore
+*.jks
+*.pem
+*.key
+*.apk
+*.aab
+# Generated verification captures; selected README images live in docs/images/.
+/verification/

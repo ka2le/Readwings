@@ -36,6 +36,8 @@ data class Epub(val directory: File, val chapters: List<Chapter>, val title: Str
             val pkg = xml(packageFile.inputStream())
             val itemNodes = pkg.getElementsByTagNameNS("*", "item")
             val items = (0 until itemNodes.length).map { itemNodes.item(it) as Element }.associateBy { it.getAttribute("id") }
+            val publicationTitle = pkg.getElementsByTagNameNS("*", "title").item(0)?.textContent?.trim().orEmpty()
+            val navigation = navigationTitles(dir, packageFile, items.values.toList())
             val refs = pkg.getElementsByTagNameNS("*", "itemref")
             val chapters = (0 until refs.length).mapNotNull { i ->
                 val ref = refs.item(i) as Element
@@ -46,11 +48,15 @@ data class Epub(val directory: File, val chapters: List<Chapter>, val title: Str
                     Uri.decode(item.getAttribute("href").substringBefore('#')))
                 val text = runCatching {
                     val d = xml(file.inputStream())
-                    listOf("h1", "h2", "title").firstNotNullOfOrNull { tag ->
-                        d.getElementsByTagNameNS("*", tag).item(0)?.textContent?.trim()?.takeIf { it.isNotBlank() }
+                    val headings = listOf("h1", "h2", "h3").flatMap { tag ->
+                        val nodes = d.getElementsByTagNameNS("*", tag)
+                        (0 until nodes.length).map { nodes.item(it).textContent.trim().replace(Regex("\\s+"), " ") }
                     }
+                    headings.firstOrNull { it.isNotBlank() && !it.equals(publicationTitle, true) }
+                        ?: d.getElementsByTagNameNS("*", "title").item(0)?.textContent?.trim()?.takeIf { it.isNotBlank() }
+                        ?: headings.firstOrNull { it.isNotBlank() }
                 }.getOrNull()
-                Chapter(file.relativeTo(dir).invariantSeparatorsPath, text ?: "Section ${i + 1}")
+                Chapter(file.relativeTo(dir).invariantSeparatorsPath, navigation[file.canonicalPath] ?: text ?: "Section ${i + 1}")
             }
             require(chapters.isNotEmpty()) { "This EPUB has no readable chapters. Fixed-layout or protected EPUBs may need another edition." }
             val metadata = pkg.getElementsByTagNameNS("*", "meta")
@@ -79,6 +85,38 @@ data class Epub(val directory: File, val chapters: List<Chapter>, val title: Str
             val catalog = BookInfo(title, authors, values("subject").map { it.take(300) }.take(50),
                 if (series.isBlank()) emptyList() else listOf(SeriesPart(series)), if (series.isBlank()) null else number)
             return Epub(dir, chapters, title, authors.joinToString(", "), cover, catalog)
+        }
+
+        /** EPUB 3 navigation and EPUB 2 NCX labels describe the spine better than repeated HTML titles. */
+        private fun navigationTitles(root: File, packageFile: File, items: List<Element>): Map<String, String> {
+            val result = linkedMapOf<String, String>()
+            fun record(source: File, href: String, label: String) {
+                if (label.isBlank() || href.isBlank() || Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(href)) return
+                runCatching {
+                    val target = safeFile(root, source.parentFile!!.relativeTo(root).path + "/" + Uri.decode(href.substringBefore('#').substringBefore('?')))
+                    result.putIfAbsent(target.canonicalPath, label.trim().replace(Regex("\\s+"), " ").take(500))
+                }
+            }
+            fun resource(item: Element) = safeFile(root, packageFile.parentFile!!.relativeTo(root).path + "/" + Uri.decode(item.getAttribute("href").substringBefore('#')))
+            items.filter { "nav" in it.getAttribute("properties").split(' ') }.forEach { item -> runCatching {
+                val file = resource(item); val document = xml(file.inputStream())
+                val navs = document.getElementsByTagNameNS("*", "nav")
+                val toc = (0 until navs.length).map { navs.item(it) as Element }.firstOrNull {
+                    "toc" in (it.getAttributeNS("http://www.idpf.org/2007/ops", "type") + " " + it.getAttribute("epub:type")).split(' ')
+                }
+                val links = (toc ?: document.documentElement).getElementsByTagNameNS("*", "a")
+                for (i in 0 until links.length) (links.item(i) as Element).let { record(file, it.getAttribute("href"), it.textContent) }
+            } }
+            items.filter { it.getAttribute("media-type") == "application/x-dtbncx+xml" }.forEach { item -> runCatching {
+                val file = resource(item); val points = xml(file.inputStream()).getElementsByTagNameNS("*", "navPoint")
+                for (i in 0 until points.length) {
+                    val point = points.item(i) as Element
+                    val content = point.getElementsByTagNameNS("*", "content").item(0) as? Element ?: continue
+                    val label = point.getElementsByTagNameNS("*", "navLabel").item(0)?.textContent.orEmpty()
+                    record(file, content.getAttribute("src"), label)
+                }
+            } }
+            return result
         }
 
         fun safeFile(root: File, path: String): File {

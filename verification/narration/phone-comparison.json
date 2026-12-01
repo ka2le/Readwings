@@ -1,0 +1,75 @@
+{
+  "device": "Samsung SM-S948B, ARM64",
+  "output": "Silent AAudio output active during both benchmarks",
+  "pipeline": "Existing 0.5.1 native library, 3-frame decoder, disposable workers vs optimized native library, 64-frame decoder, persistent workers. Same model, voice, seed, sampling and 450-frame ceiling.",
+  "clips": [
+    {
+      "clip": 0,
+      "samples": 376320,
+      "before": {
+        "generation_ms": 14505,
+        "decode_ms": 4727,
+        "audio_ms": 8533
+      },
+      "after": {
+        "generation_ms": 625,
+        "decode_ms": 2762,
+        "audio_ms": 8533
+      },
+      "speedup": 5.678181281369944,
+      "max_pcm_delta": 1,
+      "relative_rms_delta": 5.61061878124609e-07
+    },
+    {
+      "clip": 1,
+      "samples": 517440,
+      "before": {
+        "generation_ms": 23234,
+        "decode_ms": 6692,
+        "audio_ms": 11733
+      },
+      "after": {
+        "generation_ms": 890,
+        "decode_ms": 4185,
+        "audio_ms": 11733
+      },
+      "speedup": 5.896748768472906,
+      "max_pcm_delta": 1,
+      "relative_rms_delta": 5.679730311148747e-07
+    },
+    {
+      "clip": 2,
+      "samples": 599760,
+      "before": {
+        "generation_ms": 28443,
+        "decode_ms": 8390,
+        "audio_ms": 13600
+      },
+      "after": {
+        "generation_ms": 1229,
+        "decode_ms": 5349,
+        "audio_ms": 13600
+      },
+      "speedup": 5.599422316813621,
+      "max_pcm_delta": 1,
+      "relative_rms_delta": 5.128246820279079e-07
+    },
+    {
+      "clip": 3,
+      "samples": 740880,
+      "before": {
+        "generation_ms": 36805,
+        "decode_ms": 11149,
+        "audio_ms": 16800
+      },
+      "after": {
+        "generation_ms": 1550,
+        "decode_ms": 7245,
+        "audio_ms": 16800
+      },
+      "speedup": 5.452416145537237,
+      "max_pcm_delta": 1,
+      "relative_rms_delta": 7.413662605314739e-07
+    }
+  ]
+}
