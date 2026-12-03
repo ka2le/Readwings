@@ -123,3 +123,9 @@ Supports unencrypted, reflowable EPUBs and ordinary PDFs. DRM, faithful fixed-la
 ## Credits
 
 Local speech uses [Zyphra's ZONOS3-Mini](https://github.com/Zyphra/zonos3-mini) and [ggml](https://github.com/ggml-org/ggml). Reading fonts include Literata and EB Garamond. Third-party components retain their own licenses in [`third_party/`](third_party/) and [`app/src/main/assets/licenses/`](app/src/main/assets/licenses/). Speech weights and voices are downloaded separately from the upstream model distribution.
+
+## Latest update — 3 December 2026
+
+Direct model-folder repair, per-comment Undo/Redo, a logical reading return point, and active narration controls while browsing the library.
+
+[Download the latest APK](https://github.com/ka2le/Readwings/releases/latest/download/Readwings.apk) · [Changes and verification](docs/RELEASE-2026-12-03.md)

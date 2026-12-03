@@ -121,7 +121,8 @@ internal fun speechChunkEnd(text: String,start: Int,limit: Int=220): Int {
 internal data class AudiobookState(
     val active: Boolean=false, val paused: Boolean=false, val status: String="", val error: String?=null,
     val bookId: String?=null, val title: String="", val cursor: SpeechCursor?=null,
-    val preparing: Boolean=false, val buffered: Int=0,val playback: SpeechPlayback?=null) {
+    val preparing: Boolean=false, val buffered: Int=0,val playback: SpeechPlayback?=null,
+    val problem: NarrationComponent?=null) {
     /** Transport buttons already communicate playing/paused; keep preparation and recovery visible. */
     val message: String? get() = error ?: status.takeIf { it.isNotBlank() && it!="Paused" && it!="Reading aloud" }
 }
@@ -135,14 +136,21 @@ private class NativeSpeechSynthesizer(private val context: Context): SpeechSynth
     private val handle=ZonosNative.create()
     private var speaker=FloatArray(0)
     override fun load(model: NarrationModel,voice: NarrationVoice) {
-        speaker=readVoice(checkNotNull(context.contentResolver.openInputStream(Uri.parse(voice.uri))))
-        context.contentResolver.openFileDescriptor(Uri.parse(model.uri),"r").use { m ->
-            context.contentResolver.openFileDescriptor(Uri.parse(model.decoder),"r").use { d ->
-                check(m!=null && d!=null) { "Cannot open the selected ZONOS3 bundle. Restore its folder access in Audiobook settings." }
-                ZonosNative.load(handle,m.fd,d.fd)
+        val input=narrationStep(NarrationComponent.MODEL_ACCESS) {
+            context.contentResolver.openInputStream(Uri.parse(voice.uri)) ?: throw java.io.FileNotFoundException("Voice embedding is missing")
+        }
+        speaker=narrationStep(NarrationComponent.VOICE) { readVoice(input) }
+        narrationStep(NarrationComponent.MODEL_ACCESS) {
+            context.contentResolver.openFileDescriptor(Uri.parse(model.uri),"r") ?: throw java.io.FileNotFoundException("ZONOS3 model is missing")
+        }.use { m ->
+            narrationStep(NarrationComponent.MODEL_ACCESS) {
+                context.contentResolver.openFileDescriptor(Uri.parse(model.decoder),"r") ?: throw java.io.FileNotFoundException("ZAC decoder is missing")
+            }.use { d ->
+                narrationStep(NarrationComponent.RUNTIME) { ZonosNative.load(handle,m.fd,d.fd) }
             }
         }
     }
+
     override fun speak(text: String)=ZonosNative.speak(handle,text,speaker)
     override fun cancel()=ZonosNative.cancel(handle)
     override fun close()=ZonosNative.close(handle)
@@ -221,25 +229,25 @@ internal class Audiobook private constructor(private val context: Context) {
         val settings=models.state.value
         if(!settings.ready) return
         stop(); val token=serial; val previous=work
-        mutable.value=AudiobookState(active=true,bookId=book.id,title=book.title,status="Loading ${settings.model!!.name}…",preparing=true)
+        mutable.value=AudiobookState(active=true,bookId=book.id,title=book.title,cursor=start,status="Loading ${settings.model!!.name}…",preparing=true)
         pending={
             work=scope.launch {
                 previous?.join() // A cancelled native call must release its weights before the next session loads.
                 var content: SpeechSource?=null; var native: SpeechSynthesizer?=null
                 try {
-                    check(requestFocus()) { "Audio is in use. Try narration again when it is available." }
+                    narrationStep(NarrationComponent.AUDIO) { check(requestFocus()) { "Audio is in use. Try narration again when it is available." } }
                     context.registerReceiver(noisy,IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)); registered=true
-                    content=source()
+                    content=narrationStep(NarrationComponent.BOOK) { source() }
                     withContext(Dispatchers.IO) {
-                        native=synthesizerFactory(); synchronized(lock) { synth=native }; ensureActive()
-                        native!!.load(settings.model!!,settings.chosenVoice!!)
+                        native=narrationStep(NarrationComponent.RUNTIME) { synthesizerFactory() }; synchronized(lock) { synth=native }; ensureActive()
+                        narrationStep(NarrationComponent.RUNTIME) { native!!.load(settings.model!!,settings.chosenVoice!!) }
                     }
                     runPipeline(content!!,native!!,start)
                     if(token==serial) mutable.update { it.copy(active=false,paused=false,preparing=false,buffered=0,
                         playback=it.playback?.let { p -> p.copy(frame=p.frames,playing=false,following=false) },status="Finished reading") }
                 } catch(e: CancellationException) { throw e }
-                catch(e: Exception) { if(token==serial) { val last=stoppedPlayback(); mutable.update { it.copy(active=false,preparing=false,playback=last,error=e.message ?: "Audiobook playback failed.") } } }
-                catch(e: LinkageError) { if(token==serial) { val last=stoppedPlayback(); mutable.update { it.copy(active=false,preparing=false,playback=last,error="The ZONOS3 runtime is unavailable on this device: ${e.message}") } } }
+                catch(e: Exception) { if(token==serial) { val last=stoppedPlayback(); mutable.update { it.copy(active=false,preparing=false,playback=last,problem=(e as? NarrationProblem)?.component ?: NarrationComponent.RUNTIME,error=e.message ?: "Audiobook playback failed.") } } }
+                catch(e: LinkageError) { if(token==serial) { val last=stoppedPlayback(); mutable.update { it.copy(active=false,preparing=false,playback=last,problem=NarrationComponent.RUNTIME,error="The ZONOS3 runtime is unavailable on this device: ${e.message}") } } }
                 finally {
                     withContext(NonCancellable) {
                         withContext(Dispatchers.IO) {
@@ -253,7 +261,7 @@ internal class Audiobook private constructor(private val context: Context) {
             }
         }
         try { context.startForegroundService(Intent(context,AudiobookService::class.java)) }
-        catch(e: Exception) { pending=null; mutable.update { it.copy(active=false,error="Cannot start audiobook playback: ${e.message}") } }
+        catch(e: Exception) { pending=null; mutable.update { it.copy(active=false,problem=NarrationComponent.AUDIO,error="Cannot start audiobook playback: ${e.message}") } }
     }
     internal fun beginForeground() { pending?.also { pending=null }?.invoke() }
 
@@ -265,7 +273,7 @@ internal class Audiobook private constructor(private val context: Context) {
             sourceLock.lock()
             try {
                 while(timeline.passages.size<=target && !timeline.ended) {
-                    val chunk=source.next(cursor)
+                    val chunk=narrationStep(NarrationComponent.BOOK) { source.next(cursor) }
                     if(chunk==null) timeline.ended=true
                     else { check(chunk.next!=cursor) { "Narration could not advance through this passage." }; cursor=chunk.next; timeline.add(chunk) }
                 }
@@ -280,7 +288,7 @@ internal class Audiobook private constructor(private val context: Context) {
                 if(target==null || !ensure(target)) { val stamp=changed.value; changed.first { it!=stamp }; continue }
                 val passage=timeline.passages[target]
                 val began=android.os.SystemClock.elapsedRealtime()
-                val samples=withContext(Dispatchers.IO) { native.speak(passage.chunk.text) }
+                val samples=withContext(Dispatchers.IO) { narrationStep(NarrationComponent.RUNTIME) { native.speak(passage.chunk.text) } }
                 ensureActive(); check(samples!=null && samples.isNotEmpty()) { "ZONOS3 produced no audio for this passage." }
                 passage.frames=samples.size; passage.samples=samples
                 timeline.retain(index)
@@ -317,7 +325,7 @@ internal class Audiobook private constructor(private val context: Context) {
                 position=position.coerceAtMost(samples.lastIndex)
                 mutable.update { it.copy(cursor=passage.chunk.start,preparing=false,status="Reading aloud",
                     playback=SpeechPlayback(passage.chunk,position,samples.size,models.state.value.speed,true)) }
-                position=play(samples,position,passage.chunk)
+                position=narrationStep(NarrationComponent.AUDIO) { play(samples,position,passage.chunk) }
                 if(seeking()) continue
                 index++; position=0; timeline.retain(index.coerceAtMost(timeline.passages.size)); changed.value++
             }

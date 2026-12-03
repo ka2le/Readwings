@@ -54,15 +54,15 @@ internal fun BookNotesConnection(link: BookNotesLink, state: BookNotesState) {
 
 /** The same direct row editing used by Books to get, without detached form chrome. */
 @Composable
-private fun CommentField(value: String, change: (String) -> Unit, label: String,
+private fun CommentField(value: String, change: (String, String) -> Unit, label: String,
     modifier: Modifier = Modifier, minLines: Int = 1) {
     var field by remember { mutableStateOf(TextFieldValue(value)) }
-    if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
+    if (field.text != value) field = TextFieldValue(value, TextRange(field.selection.start.coerceAtMost(value.length), field.selection.end.coerceAtMost(value.length)))
     val bring = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     var active by remember { mutableStateOf(false) }
-    BasicTextField(field, { field = it; change(it.text) }, modifier.fillMaxWidth()
+    BasicTextField(field, { val before=field.text; field = it; change(before,it.text) }, modifier.fillMaxWidth()
         .bringIntoViewRequester(bring).onFocusChanged { active=it.isFocused }.padding(vertical = 8.dp).semantics { contentDescription = label },
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
         cursorBrush = SolidColor(colors.primary), minLines = minLines,
@@ -129,7 +129,8 @@ internal fun BookNotesPanel(link: BookNotesLink, state: BookNotesState,
                         Text("“${it.quote}”", fontStyle = FontStyle.Italic, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    CommentField(entry.text, { link.put(entry.copy(text = it)) }, "Book comment")
+                    CommentHistoryActions(entry, link)
+                    CommentField(entry.text, { before, after -> link.editText(entry.id, before, after) }, "Book comment")
                 }
             }
         }
@@ -168,7 +169,8 @@ internal fun PassageComment(entry: BookNotesWire.Entry, link: BookNotesLink, sta
             }
             IconAction("Close comment",LeafIcons.Close,close)
         }
-        CommentField(entry.text,{ link.put(entry.copy(text=it)) },"Passage comment",
+        CommentHistoryActions(entry, link)
+        CommentField(entry.text,{ before, after -> link.editText(entry.id, before, after) },"Passage comment",
             modifier=Modifier.fillMaxWidth().focusRequester(requester),minLines=2)
     }
 }
@@ -192,5 +194,14 @@ internal fun BookNotesOverview(book: Book, dismiss: () -> Unit) {
                 BookNotesPanel(link,state,showHeader=false)
             }
         }
+    }
+}
+
+@Composable
+private fun CommentHistoryActions(entry: BookNotesWire.Entry, link: BookNotesLink) {
+    val undo=link.canUndo(entry.id); val redo=link.canRedo(entry.id)
+    if(undo || redo) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
+        if(undo) TextButton(onClick={ link.undoText(entry.id) }) { Text("Undo") }
+        if(redo) TextButton(onClick={ link.redoText(entry.id) }) { Text("Redo") }
     }
 }

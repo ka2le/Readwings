@@ -25,6 +25,7 @@ internal class BookNotesLink private constructor(private val context: Context, p
     private val prefs=context.getSharedPreferences("leaf-book-notes",0)
     private val key=book.id
     private val gate=Any()
+    private val histories = mutableMapOf<String, CommentEditHistory>()
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val requests=Channel<Unit>(Channel.CONFLATED)
     private val uri=Uri.parse(BookNotesWire.URI)
@@ -40,11 +41,11 @@ internal class BookNotesLink private constructor(private val context: Context, p
     private fun failed(e: Exception) { synchronized(gate) { mutable.value=mutable.value.copy(error="${book.title} notes: ${e.localizedMessage ?: "could not connect to Sir Knote"}") } }
     fun refresh() { requests.trySend(Unit) }
     private fun queue()=JSONArray(prefs.getString("$key:queue","[]"))
-    fun edit(before: List<BookNotesWire.Entry>, after: List<BookNotesWire.Entry>) {
+    fun edit(before: List<BookNotesWire.Entry>, after: List<BookNotesWire.Entry>, historyEdit: Boolean = false) {
         if(before==after) return
         synchronized(gate) {
             val queue=queue().put(JSONObject().put("id",UUID.randomUUID().toString())
-                .put("before",BookNotesWire.encode(before)).put("after",BookNotesWire.encode(after)))
+                .put("before",BookNotesWire.encode(before)).put("after",BookNotesWire.encode(after)).put("history",historyEdit))
             val next=BookNotesWire.merge(mutable.value.entries,before,after)
             val saved=prefs.edit().putString("$key:queue",queue.toString()).putString("$key:items",BookNotesWire.encode(next)).commit()
             mutable.value=mutable.value.copy(entries=next,pending=true,error=if(saved) mutable.value.error else "Book notes could not be saved on this device")
@@ -54,6 +55,26 @@ internal class BookNotesLink private constructor(private val context: Context, p
     fun put(entry: BookNotesWire.Entry) = synchronized(gate) {
         val before=state.value.entries
         edit(before,if(before.any { it.id==entry.id }) before.map { if(it.id==entry.id) entry else it } else before+entry)
+    }
+    private fun history(id: String) = histories.getOrPut(id) { CommentEditHistory() }
+    fun canUndo(id: String) = synchronized(gate) { state.value.entries.firstOrNull { it.id==id }?.let { history(id).canUndo(it.text) } ?: false }
+    fun canRedo(id: String) = synchronized(gate) { state.value.entries.firstOrNull { it.id==id }?.let { history(id).canRedo(it.text) } ?: false }
+    fun editText(id: String, expected: String, text: String) = synchronized(gate) {
+        val row=state.value.entries.firstOrNull { it.id==id } ?: return@synchronized
+        // A stale editor must not overwrite a newer sync result or resurrect a deletion.
+        if(row.text!=expected) return@synchronized
+        history(id).record(row.text,text,android.os.SystemClock.elapsedRealtime())
+        put(row.copy(text=text))
+    }
+    fun undoText(id: String) = changeHistory(id,false)
+    fun redoText(id: String) = changeHistory(id,true)
+    private fun changeHistory(id: String, redo: Boolean) = synchronized(gate) {
+        val row=state.value.entries.firstOrNull { it.id==id } ?: return@synchronized
+        val text=if(redo) history(id).redo(row.text) else history(id).undo(row.text)
+        if(text!=null) {
+            val before=state.value.entries
+            edit(before,before.map { if(it.id==id) it.copy(text=text) else it },historyEdit=true)
+        } // Copy the current anchor, never an old entry snapshot.
     }
     fun resolveBookPages(pages: Map<String,Int>, total: Int?) = synchronized(gate) {
         val before=state.value.entries
@@ -86,14 +107,47 @@ internal class BookNotesLink private constructor(private val context: Context, p
         }
         check(prefs.edit().putString("$key:queue",remaining.toString()).putString("$key:items",BookNotesWire.encode(rows))
             .putString("$key:note",reply.getString("note")).putString("$key:title",reply.getString("title")).commit()) { "Could not save book-note checkpoint" }
+        histories.keys.retainAll(rows.map { it.id }.toSet())
+        rows.forEach { row -> histories[row.id]?.observe(row.text) }
         mutable.value=mutable.value.copy(entries=rows,noteId=reply.getString("note"),title=reply.getString("title",book.title),error=null,pending=remaining.length()>0)
     }
     private val syncGate=kotlinx.coroutines.sync.Mutex()
     private suspend fun synchronize() { syncGate.lock(); try {
         trusted()
         if(!observing) { context.contentResolver.registerContentObserver(uri,false,observer); observing=true }
+        if(synchronized(gate) { queue().let { q -> (0 until q.length()).any { q.getJSONObject(it).optBoolean("history") } } }) {
+            val reply=call("notesRead")
+            synchronized(gate) {
+                val pending=queue()
+                val operations=List(pending.length()) { i -> pending.getJSONObject(i).let {
+                    Triple(BookNotesWire.decode(it.getString("before")),BookNotesWire.decode(it.getString("after")),it.optBoolean("history"))
+                } }
+                val conflicts=conflictingCommentRecoveries(BookNotesWire.decode(reply.getString("items","[]")),operations)
+                if(conflicts.isNotEmpty()) {
+                    val retained=JSONArray()
+                    for(i in 0 until pending.length()) {
+                        val op=pending.getJSONObject(i)
+                        val before=operations[i].first.filterNot { it.id in conflicts }
+                        val after=operations[i].second.filterNot { it.id in conflicts }
+                        if(before!=after) retained.put(op.put("before",BookNotesWire.encode(before)).put("after",BookNotesWire.encode(after)))
+                    }
+                    check(prefs.edit().putString("$key:queue",retained.toString()).commit()) { "Could not retain newer Sir Knote comments" }
+                    conflicts.forEach { histories.remove(it) }
+                }
+                accept(reply)
+            }
+        }
         while(true) {
             val op=synchronized(gate) { queue().let { if(it.length()>0) it.getJSONObject(0) else null } } ?: break
+            if(op.optBoolean("history")) {
+                // Older companions have no atomic conditional-write API. Check the latest remote
+                // text before replaying an offline Undo; discard stale recovery rather than overwrite it.
+                val reply=call("notesRead")
+                if(!commentRecoveryApplies(BookNotesWire.decode(reply.getString("items","[]")),
+                    BookNotesWire.decode(op.getString("before")),BookNotesWire.decode(op.getString("after")))) {
+                    accept(reply,op.getString("id")); continue
+                }
+            }
             accept(call("notesApply",Bundle().apply { putString("token",op.getString("id")); putString("before",op.getString("before")); putString("after",op.getString("after")) }),op.getString("id"))
         }
         accept(call("notesRead"))

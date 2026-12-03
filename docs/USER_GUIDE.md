@@ -114,3 +114,12 @@ The bottom player reserves space below the book instead of covering text. It has
 A media playback foreground service owns narration independently of the reader, so Home, another app, activity recreation and switching the screen off preserve the session. The notification/lock-screen media controls provide pause, resume, backward, forward and stop; tapping the notification opens its book. A partial CPU wake lock covers active synthesis/playback and is released when paused or stopped. Android media-session notifications are [exempt from the notification permission prompt](https://developer.android.com/develop/ui/compose/notifications/notification-permission#exemptions). Audio-focus loss and headphone disconnection pause narration. Explicit Stop releases playback and generation resources. Android’s own Stop/force-stop or killing the app process ends the session. This integration uses the upstream tokenizer directly and does not include its optional Rust text normalizer.
 
 Sources: [ZONOS3-Mini model and voices](https://huggingface.co/Zyphra/ZONOS3-Mini), [official runtime](https://github.com/Zyphra/zonos3-mini). Runtime and font licenses ship in `assets/licenses/`; pinned source revisions are recorded in `third_party/README.md`.
+
+
+### Recovery and continuity
+
+Deliberate jumps through Chapters, the page field or book progress keep one **Return to previous passage** action. Further jumps share that origin until you return or dismiss it. Ordinary page turns and narration following do not replace it. EPUB return points use section/text offsets so font changes keep the logical passage; PDF return points use document pages. This return point lasts while that reader is open.
+
+While a narration session is active, the library shows its book with Pause/Resume and Stop. Tap the book title to return to its narrated passage. These controls retain library search, shelf selection and scroll. The row disappears when the session stops.
+
+Narration errors identify model-file access, invalid voices, runtime generation, book text or audio output. **Restore model folder access** opens the saved model-folder picker directly; **Choose voice** opens Audiobook settings. **Details** keeps the original diagnostic available. Cancelling folder repair preserves the previous choices and error. Repair scans the folder but never starts narration automatically.

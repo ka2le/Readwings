@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,6 +102,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun LeafApp(activity: MainActivity, library: Library) {
+    val libraryState=rememberSaveableStateHolder()
     var books by remember { mutableStateOf(library.books) }
     var selected by remember { mutableStateOf(library.lastBook?.let { id -> books.find { it.id == id && it.id !in library.shelves.layout.removed &&
         it.id !in library.shelves.layout.hiddenIds(books, library::info) }?.let(library::readingBook) }) }
@@ -209,7 +211,7 @@ private fun LeafApp(activity: MainActivity, library: Library) {
                         if (current.phoneDiscovered && !PhoneDiscovery.hasAccess(activity)) findPhoneBooks("reader")
                         else { repairRoot = current.root; picker.launch(Uri.parse(current.root)) }
                     })
-            } else {
+            } else libraryState.SaveableStateProvider("library") {
                 LibraryScreen(books, library, style, busy, problem,
                     onTheme = { style = style.copy(dark = !style.dark); library.saveStyle(null, style) },
                     onAdd = { repairRoot = null; picker.launch(null) },
@@ -276,10 +278,15 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
     var loading by remember { mutableStateOf(true) }
     var bookPages by remember { mutableStateOf(BookPages()) }
     var readRevision by remember { mutableIntStateOf(0) }
+    var canReturn by remember { mutableStateOf(false) }
+    var returnPointHeight by remember { mutableIntStateOf(0) }
     var retry by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
     val audioModels=remember { AudioModels.get(context) }
     val audioModelState by audioModels.state.collectAsState()
+    val modelFolder=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if(uri!=null) { audioModels.chooseFolder(uri); circle=Offset(160f,240f); panel="audio" }
+    }
     val audiobook=remember { Audiobook.get(context) }
     val audioState by audiobook.controls.collectAsState()
     val showAudioPlayer=audioState.bookId==book.id && (audioState.active || audioState.error!=null || audioState.status.isNotBlank())
@@ -319,6 +326,8 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
     BoxWithConstraints(Modifier.fillMaxSize().background(paper).windowInsetsPadding(
         if(feel.fullscreen) WindowInsets.displayCutout else WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
         val availableHeight = maxHeight
+        val showReturn=canReturn && circle==null && commentId==null && !loading && problem==null
+        val returnSpace=if(showReturn) with(LocalDensity.current) { returnPointHeight.toDp() } else 0.dp
         val playerSpace=if(showAudioPlayer) with(LocalDensity.current) { audioPlayerHeight.toDp() } else 0.dp
         // Use cutout insets, while keeping the ordinary page free of system bars and controls.
         key(retry) {
@@ -327,6 +336,7 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                     onTap = { x, y -> circle = Offset(x, y); panel = null },
                     onStyle = { s -> style = s; onStyle(s) }, onPlace = { place = it },
                     onNavigate = { audiobook.clearStoppedPosition(book.id) },
+                    onReturnPoint = { canReturn=it },
                     onProblem = { problem = it; loading = false }, onLoaded = { loading = false },
                     onSelection = { raw ->
                         runCatching { BookNotesWire.passage(org.json.JSONObject(raw)) }.onSuccess { passage ->
@@ -337,7 +347,7 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                     onNarrate = { chapter,offset -> narrate(SpeechCursor(chapter,offset)) },
                     onBookPages = { bookPages=surface?.bookPages() ?: BookPages(); notes.resolveBookPages(bookPages.notePages,bookPages.total) })
                     .also { surface = it }
-            }, modifier = Modifier.fillMaxSize().padding(bottom=playerSpace),
+            }, modifier = Modifier.fillMaxSize().padding(top=returnSpace,bottom=playerSpace),
                 onRelease = { it.dispose() })
         }
         if (loading) Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -402,8 +412,9 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                             }
                             "audio" -> {
                                 AudiobookSettings(audioModels,divider=false)
-                                if(audioModelState.ready && (!audioState.active || audioState.bookId!=book.id)) TextButton(onClick={ narrate(pendingNarration) }) {
-                                    Text(if(pendingNarration!=null) "Read from here" else "Read from page top")
+                                val retryCursor=pendingNarration ?: audioState.cursor?.takeIf { audioState.bookId==book.id && audioState.error!=null }
+                                if(audioModelState.ready && (!audioState.active || audioState.bookId!=book.id)) TextButton(onClick={ narrate(retryCursor) }) {
+                                    Text(if(retryCursor!=null) "Read from here" else "Read from page top")
                                 }
                             }
                             "feel" -> {
@@ -442,12 +453,23 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                                 }
                             }
                             else -> {
+                                if(canReturn) TextButton(onClick={ surface?.returnToOrigin(); circle=null; panel=null }) { Text("Return to previous passage") }
                                 ReadingContents(place, book.format == "pdf", surface?.chapterTitles().orEmpty(), availableHeight, bookPages=bookPages, onRetryPages={ surface?.retryBookPages() },
-                                    onPage = { surface?.jumpBookPage(it) }, onProgress = { surface?.jumpProgress(it) },
-                                    onChapter = { surface?.jumpChapter(it) })
+                                    onPage = { value -> surface?.let { it.deliberateJump { it.jumpBookPage(value) } } },
+                                    onProgress = { value -> surface?.let { it.deliberateJump { it.jumpProgress(value) } } },
+                                    onChapter = { value -> surface?.let { it.deliberateJump { it.jumpChapter(value) } } })
                             }
                         }
                     }
+                }
+            }
+        }
+        if(showReturn) {
+            Surface(Modifier.align(Alignment.TopStart).onSizeChanged { returnPointHeight=it.height }.fillMaxWidth(),
+                shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.surfaceContainerLow) {
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    TextButton(onClick={ surface?.returnToOrigin() },modifier=Modifier.weight(1f)) { Text("Return to previous passage") }
+                    IconAction("Dismiss reading return point",LeafIcons.Close,{ surface?.dismissReturnPoint() })
                 }
             }
         }
@@ -455,7 +477,8 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
             Surface(Modifier.align(Alignment.BottomCenter).onSizeChanged { audioPlayerHeight=it.height }.fillMaxWidth(),
                 color=MaterialTheme.colorScheme.surfaceContainerLow,shadowElevation=8.dp) {
                 AudiobookPlayer(audioState,audiobook::pause,audiobook::resume,
-                    if(panel=="audio") null else ::audioSettings,audiobook::seek,audiobook::stop,progress=place.fraction,haptics=haptics)
+                    if(panel=="audio") null else ::audioSettings,audiobook::seek,audiobook::stop,progress=place.fraction,haptics=haptics,
+                    repairFolder={ modelFolder.launch(audioModelState.folder?.let(Uri::parse)) })
             }
         }
         notesState.entries.firstOrNull { it.id==commentId }?.let { entry ->

@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,7 +60,7 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
     var mode by remember { mutableStateOf(library.browseMode) }
     var path by remember { mutableStateOf(library.browsePath) }
     var revision by remember { mutableIntStateOf(0) }
-    var showSearch by remember { mutableStateOf(query.isNotEmpty()) }
+    var showSearch by rememberSaveable { mutableStateOf(query.isNotEmpty()) }
     var browserRequest by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var requestCount by remember { mutableIntStateOf(0) }
     var browserContext by remember { mutableStateOf(library.activeShelf != null || library.browseSection != "books") }
@@ -215,6 +216,7 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
             } else CollectionBrowser(library.books, library, mode, path, query, shelfView, revision, haptics, { if (!copying) onOpen(it) },
                 ::navigate, Modifier.weight(1f), onContextChange = { browserContext = it }, navigationVersion = navigationVersion, onEditingChange = { shelfEditing = it },
                 request = browserRequest)
+            LibraryNarrationRow(library, onOpen)
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 12.dp)) { data ->
             Snackbar(data, containerColor = colors.inverseSurface, shape = RoundedCornerShape(4.dp),

@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit
 
 /** Bounded integration checks against Android's actual document provider, WebView and PDF renderer. */
 class ReaderChecks : Instrumentation() {
+    private var recovery=false
     private var audio=false
     private var nativeAudio=false
     private var audioPlayback=false
@@ -42,6 +43,7 @@ class ReaderChecks : Instrumentation() {
     private var controls = false
     private var strictContinuity = false
     override fun onCreate(arguments: Bundle?) {
+        recovery=arguments?.getString("recovery")=="true"
         audioBuffer=arguments?.getString("audioBuffer")=="true"
         audioPlayback=arguments?.getString("audioPlayback")=="true"
         strictContinuity=arguments?.getString("strictContinuity")=="true"
@@ -374,6 +376,7 @@ class ReaderChecks : Instrumentation() {
     }
 
     private fun runChecks() {
+        if(recovery) { passed=RecoveryChecks(this).run(); return }
         if (wholeBookPages) { passed = BookNotesChecks(this).wholeBookPages(); return }
         if(audioBuffer) { passed=AudiobookChecks(this).bufferedPlayback(); return }
         if(audioPlayback) { passed=AudiobookChecks(this).playback(strictContinuity); return }

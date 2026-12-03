@@ -33,7 +33,8 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     private val onComment: (String) -> Unit = {},
     private val onNarrate: (Int,Int) -> Unit = { _,_ -> },
     private val onBookPages: () -> Unit = {},
-    private val onNavigate: () -> Unit = {}) : FrameLayout(context) {
+    private val onNavigate: () -> Unit = {},
+    private val onReturnPoint: (Boolean) -> Unit = {}) : FrameLayout(context) {
     private val job = SupervisorJob()
     private val scope = CoroutineScope(job + Dispatchers.Main.immediate)
     private var style = library.style(book.id)
@@ -41,6 +42,21 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     private var epub: Epub? = null
     private var pageIndex: EpubPageIndex? = null
     private var pendingBookPage: Int? = null
+    private var returnPoint: Place? = null
+    /** Only explicit contents/page/progress UI calls this; ordinary turns and speech do not. */
+    internal fun deliberateJump(jump: () -> Unit) {
+        if(!loaded || disposed || awaiting) return
+        if(returnPoint==null) { returnPoint=place; onReturnPoint(true) }
+        jump()
+    }
+    internal fun dismissReturnPoint() { returnPoint=null; onReturnPoint(false) }
+    internal fun returnToOrigin() {
+        val origin=returnPoint ?: return
+        if(!loaded || disposed) return
+        dismissReturnPoint()
+        // EPUB offsets identify text, so a changed font/viewport cannot stale the destination.
+        jumpTo(BookNotesWire.Passage(origin.chapter,origin.offset,origin.offset,"",origin.page+1,0.0))
+    }
     private var pdf: PdfRenderer? = null
     private var pdfImage: Bitmap? = null
     private var web: WebView? = null

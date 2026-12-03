@@ -16,6 +16,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -51,8 +53,8 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
     request: Pair<String, Int>? = null) {
     var layout by remember { mutableStateOf(library.shelves.layout) }
     var activeShelf by remember { mutableStateOf(library.activeShelf) }
-    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var focusedBook by remember { mutableStateOf<String?>(null) }
+    var selected by rememberSaveable(stateSaver=listSaver<Set<String>,String>(save={ it.toList() },restore={ it.toSet() })) { mutableStateOf<Set<String>>(emptySet()) }
+    var focusedBook by rememberSaveable { mutableStateOf<String?>(null) }
     var section by remember { mutableStateOf(library.browseSection) }
     var newShelf by remember { mutableStateOf(false) }
     var shelfName by remember { mutableStateOf(library.shelfDraft) }

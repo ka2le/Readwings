@@ -136,6 +136,8 @@ internal fun AudiobookSettings(models: AudioModels,divider: Boolean=true) {
         }
     }
     (linkError ?: state.error)?.let { Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=8.dp)) }
+    if(state.error!=null && state.problem==NarrationComponent.MODEL_ACCESS)
+        TextButton(onClick=chooseFolder,enabled=!state.busy) { Text("Restore model folder access") }
     if(!state.busy && state.error==null && linkError==null && state.status.isNotBlank() && state.status!="ZONOS3-Mini is ready" && state.models.isNotEmpty())
         Text(state.status,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     if(state.models.isNotEmpty()) TextButton({ downloadsOpen=!downloadsOpen },enabled=!state.busy) { Text(if(downloadsOpen) "Hide downloads" else "Get models") }
@@ -183,7 +185,8 @@ internal fun ReaderFontSettings(style: ReadingStyle,change: (ReadingStyle)->Unit
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AudiobookPlayer(state: AudiobookState,pause: ()->Unit,resume: ()->Unit,settings: (()->Unit)?,
-    seek: (Int)->Unit,stop: ()->Unit, modifier: Modifier=Modifier, progress: Float?=null, haptics: Haptics?=null) {
+    seek: (Int)->Unit,stop: ()->Unit, modifier: Modifier=Modifier, progress: Float?=null, haptics: Haptics?=null,
+    repairFolder: (() -> Unit)?=null) {
     val dark=MaterialTheme.colorScheme.background.luminance()<.3f
     val wood=remember(dark) { woodFor(dark) }
     val view=LocalView.current
@@ -192,9 +195,7 @@ internal fun AudiobookPlayer(state: AudiobookState,pause: ()->Unit,resume: ()->U
     Box(modifier.fillMaxWidth().drawBehind { drawCabinetEdge(wood,dark) }) {
         Column(Modifier.fillMaxWidth()) {
             // Recovery keeps its full width and remains available even during playback.
-            if(state.error!=null) Text(state.error,Modifier.fillMaxWidth().heightIn(max=120.dp)
-                .verticalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=8.dp).semantics { liveRegion=LiveRegionMode.Polite },
-                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+            if(state.error!=null) NarrationProblemNotice(state,settings,repairFolder)
             if(state.active) BoxWithConstraints(Modifier.fillMaxWidth().height(128.dp)) {
                 Row(Modifier.fillMaxWidth().height(36.dp).padding(end=48.dp),verticalAlignment=Alignment.CenterVertically) {
                     RadioLamp(on=!state.paused,warming=state.preparing,dark=dark)
@@ -438,5 +439,43 @@ private fun PresetKey(forward: Boolean,dark: Boolean,width: androidx.compose.ui.
                     fontSize=11.sp,lineHeight=11.sp)
             }
         }
+    }
+}
+
+/** The active session reserves its own row; transport never navigates or changes shelf selection. */
+@Composable
+internal fun LibraryNarrationRow(library: Library, open: (Book) -> Unit) {
+    val context=LocalContext.current
+    val audio=remember { Audiobook.get(context) }
+    val state by audio.controls.collectAsState()
+    if(!state.active) return
+    val book=library.books.firstOrNull { it.id==state.bookId }
+    Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).then(if(book!=null) Modifier.clickable(onClickLabel="Return to narrated book") { open(book) } else Modifier)
+            .padding(vertical=8.dp)) {
+            Text(state.title,style=MaterialTheme.typography.bodyMedium,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            state.message?.let { Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        IconAction(if(state.paused) "Resume narration" else "Pause narration",if(state.paused) LeafIcons.Play else LeafIcons.Pause,
+            { if(state.paused) audio.resume() else audio.pause() })
+        IconAction("Stop narration",LeafIcons.Stop,audio::stop)
+    }
+}
+
+@Composable
+private fun NarrationProblemNotice(state: AudiobookState, settings: (() -> Unit)?, repairFolder: (() -> Unit)?) {
+    var details by remember(state.error) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp)) {
+        Text(state.problem?.explanation ?: "Narration failed.",style=MaterialTheme.typography.bodySmall,
+            color=MaterialTheme.colorScheme.error,modifier=Modifier.semantics { liveRegion=LiveRegionMode.Polite })
+        androidx.compose.foundation.layout.FlowRow {
+            if(state.problem==NarrationComponent.MODEL_ACCESS && repairFolder!=null)
+                TextButton(onClick=repairFolder) { Text("Restore model folder access") }
+            else if(state.problem==NarrationComponent.VOICE && settings!=null)
+                TextButton(onClick=settings) { Text("Choose voice") }
+            TextButton(onClick={ details=!details }) { Text(if(details) "Hide details" else "Details") }
+        }
+        if(details) Text(state.error.orEmpty(),style=MaterialTheme.typography.bodySmall,
+            modifier=Modifier.heightIn(max=120.dp).verticalScroll(rememberScrollState()))
     }
 }

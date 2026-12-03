@@ -341,3 +341,16 @@ Prepared Readwings 0.6.0 (Android launcher label Readwing), version code 9, for 
 `./build.ps1 -Release` passed: all 50 release JVM unit tests passed (0 failures, 0 errors, 0 skipped); Android release lint completed with 0 errors. The APK includes ARM64 and x86_64 native runtimes. Android's APK verifier confirmed a valid v2 signature matching the existing development/distribution APK's certificate, and the package remains `dev.kalle.leaf`. The release manifest is not debuggable.
 
 Distribution asset: `Readwings.apk` (also retained locally as `dist/Readwing.apk`). SHA-256: `3b6173557e434b8b0014504209063b39fb9b3e11f0a150cf81c6635b0004733e`. A matching `SHA256SUMS.txt` accompanies the release. No new emulator or physical-phone interaction checks were run for this documentation/publication task; earlier device results above remain historical evidence.
+
+
+## Recovery and continuity — 3 December 2026
+
+Implemented the four selected Readwing improvements: typed narration component failures with direct scoped model-folder repair; bounded per-comment text Undo/Redo with current-anchor copies, incoming-text invalidation and recovery-chain checks before offline replay; one logical return point for explicit contents/page/progress jumps; and an active-only library narration row with Pause/Resume, Stop and return to the narrated book. Library search, bulk selection and scroll state are retained across the reader route. The reading return row reserves page space. Original inspiration reports were read-only references.
+
+Final debug verification: **60 JVM tests passed**, with zero failures/errors/skips, including 10 new history/conflict and narration-classification checks. `testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest` passed with Kotlin incremental compilation disabled, the compiler in process, one worker and a 768 MB Gradle heap. Android lint reported **0 errors and 91 warnings**. `git diff --check` passed. Build log: `.verification-delivery-build.log`.
+
+Focused Android workflow fixtures compile and are selectable with `adb -s SERIAL shell am instrument -w -e recovery true dev.kalle.leaf.test/dev.kalle.leaf.ReaderChecks`. They cover EPUB return after font reflow/repeated jumps/ordinary turns, PDF return, comment replacement/Undo/Redo and incoming text, library transport/return, classified error details and folder-picker cancellation. **These interaction checks did not run:** isolated emulator starts failed or remained offline; Windows also reported insufficient committed memory during one attempt. There is no fresh rendered ordinary/compact/keyboard verification, no physical-phone update, and no new real-model or two-process Sir Knote test. Historical screenshots are context only.
+
+The companion's version-1 protocol has no atomic conditional write. Readwing rejects stale observed history and checks the latest remote text before replay, including preceding offline autosaves in a recovery chain, but a simultaneous companion write between read and apply remains a protocol limitation. History lasts for this app process; return points last for the open reader.
+
+Review APK: `dist/Readwing-recovery-debug.apk` (existing version 0.6.0 / 9; debug build). SHA-256: `b240136754cb77987b68eb29c1e3ecf61555445d47f93e85e185ace206a4b78b`. The existing `dist/Readwing.apk` distribution file was preserved.

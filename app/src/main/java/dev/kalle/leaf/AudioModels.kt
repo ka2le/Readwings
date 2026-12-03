@@ -20,7 +20,7 @@ internal data class NarrationVoice(val uri: String, val name: String)
 internal data class NarrationModel(val uri: String, val name: String, val decoder: String, val voices: List<NarrationVoice>)
 internal data class AudioModelState(val folder: String? = null, val folderName: String = "Choose model folder",
     val models: List<NarrationModel> = emptyList(), val selected: String? = null, val voice: String? = null,
-    val speed: Float = 1f, val busy: Boolean = false, val status: String = "", val progress: Float? = null, val error: String? = null) {
+    val speed: Float = 1f, val busy: Boolean = false, val status: String = "", val progress: Float? = null, val error: String? = null, val problem: NarrationComponent? = null) {
     val model get() = models.firstOrNull { it.uri == selected }
     val chosenVoice get() = model?.voices?.firstOrNull { it.uri == voice }
     val ready get() = model != null && chosenVoice != null
@@ -62,10 +62,10 @@ internal class AudioModels private constructor(private val context: Context) {
     private fun preferred(voices: List<NarrationVoice>)=voices.firstOrNull { it.name.startsWith("Wyatt") }?.uri ?: voices.firstOrNull()?.uri
     private fun root(tree: Uri)=Docs.buildDocumentUriUsingTree(tree,Docs.getTreeDocumentId(tree))
     private data class Entry(val name: String,val uri: Uri,val directory: Boolean)
-    private fun children(dir: Uri): List<Entry> = resolver.query(Docs.buildChildDocumentsUriUsingTree(dir,Docs.getDocumentId(dir)),
+    private fun children(dir: Uri): List<Entry> = narrationStep(NarrationComponent.MODEL_ACCESS) { resolver.query(Docs.buildChildDocumentsUriUsingTree(dir,Docs.getDocumentId(dir)),
         arrayOf(Docs.Document.COLUMN_DISPLAY_NAME,Docs.Document.COLUMN_DOCUMENT_ID,Docs.Document.COLUMN_MIME_TYPE),null,null,null)?.use { c ->
         buildList { while(c.moveToNext()) add(Entry(c.getString(0),Docs.buildDocumentUriUsingTree(dir,c.getString(1)),c.getString(2)==Docs.Document.MIME_TYPE_DIR)) }
-    } ?: error("Cannot read the model folder. Choose the folder again.")
+    } ?: error("Cannot read the model folder. Choose the folder again.") }
     fun chooseFolder(tree: Uri)=launch {
         require(tree.authority=="com.android.externalstorage.documents") { "Choose a folder on this phone or SD card." }
         resolver.takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -110,7 +110,13 @@ internal class AudioModels private constructor(private val context: Context) {
         visit(root(tree),0)
         return found.sortedBy { it.name }
     }
-    private fun architecture(uri: Uri): String? = runCatching { resolver.openInputStream(uri)!!.buffered().use(::ggufArchitecture) }.getOrNull()
+    private fun architecture(uri: Uri): String? {
+        val input=narrationStep(NarrationComponent.MODEL_ACCESS) { resolver.openInputStream(uri) ?: throw java.io.FileNotFoundException("Model file is unavailable") }
+        return try { input.buffered().use(::ggufArchitecture) } catch(e: SecurityException) { throw NarrationProblem(NarrationComponent.MODEL_ACCESS,e) }
+        catch(e: java.io.IOException) { throw NarrationProblem(NarrationComponent.MODEL_ACCESS,e) }
+        catch(_: IllegalArgumentException) { null } // An unrelated/invalid GGUF is not an access problem.
+        catch(_: IllegalStateException) { null }
+    }
     private fun pending(uri: String,add: Boolean) {
         val set=prefs.getStringSet("partials",emptySet()).orEmpty().toMutableSet(); if(add) set.add(uri) else set.remove(uri)
         check(prefs.edit().putStringSet("partials",set).commit())
@@ -178,11 +184,11 @@ internal class AudioModels private constructor(private val context: Context) {
     }
     private fun launch(block: suspend () -> Unit) {
         if(mutable.value.busy) return
-        mutable.update { it.copy(busy=true,error=null,status="Reading model folder…",progress=null) }
+        mutable.update { it.copy(busy=true,error=null,problem=null,status="Reading model folder…",progress=null) }
         work=scope.launch {
             try { block() }
             catch(e: CancellationException) { mutable.update { it.copy(status="Cancelled. Completed files are kept.") }; throw e }
-            catch(e: Exception) { mutable.update { if(isActive) it.copy(error=e.message ?: "Cannot access audiobook models.") else it.copy(status="Cancelled. Completed files are kept.") } }
+            catch(e: Exception) { mutable.update { if(isActive) it.copy(error=e.message ?: "Cannot access audiobook models.",problem=(e as? NarrationProblem)?.component ?: if(e is SecurityException || e is java.io.FileNotFoundException) NarrationComponent.MODEL_ACCESS else null) else it.copy(status="Cancelled. Completed files are kept.") } }
             finally { connection=null; mutable.update { it.copy(busy=false,progress=null) } }
         }
     }
