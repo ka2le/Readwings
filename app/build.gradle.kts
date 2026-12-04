@@ -12,8 +12,8 @@ android {
         externalNativeBuild { cmake { cppFlags += "-O3"; arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
         minSdk = 28
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.6.0"
+        versionCode = 10
+        versionName = "0.6.1"
         testInstrumentationRunner = "dev.kalle.leaf.ReaderChecks"
     }
     ndkVersion = "28.2.13676358"
