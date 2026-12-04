@@ -1,22 +1,17 @@
-# Web reader verification — 2026-12-04
+# Reader verification · 2026-12-04
 
-Completed against the production build served at `/Readwings/` in Chrome with generated, locally selected EPUB/PDF fixtures. No Android emulator or APK build was used.
+See [UI-PARITY.md](UI-PARITY.md) for the comparison and limits, and [the durable reference inventory](<E:/Codex/App UI Reference/readwings/README.md>) for original images and provenance.
 
-- EPUB import, authored chapter labels and chapter navigation.
-- Publication script, frame, remote-image and CSS network attempts blocked; no publication requests or script execution observed.
-- Saved reading passage, font and theme after returning to the library and reloading.
-- Desktop → compact portrait → landscape transitions retain the visible paragraph (within one paragraph) and avoid horizontal app overflow.
-- Fullscreen enter/exit; unsupported-browser state remains explicit and disabled.
-- EPUB and PDF deliberate jumps return to the original passage/page.
-- Three-page PDF rendering, next-page navigation and restored page after backup import.
-- Full-library and individual-book portable backups; import into fresh browser storage.
-- Contextual removal, Undo and focus recovery.
-- Malformed EPUB recovery keeps the existing library available.
-- Offline reload and PDF resume after static-shell caching.
-- Disabled browser storage: visible warning, continued reading, usable backup export.
-- Focused backup preference/position validation tests: 2 passed.
-- Production dependency audit: 0 known vulnerabilities.
+## Native reader check
 
-Independent host alignment and cleanup implementation passes completed. Their in-app browser surface was unavailable; the owner performed final rendered checks in Chrome and inspected compact/library/PDF captures. Screenshots, fixture books and downloaded backups remain in ignored `.qa/` and are excluded from publication.
+Current APK, Android 16/API 36, 1080 × 2400, density 420, font scale 1.0. Actual wheel, font selection, chapter jump/return, Settings, Brightness, Day, swipe turns, Books dismissal and PDF paging/zoom/navigation were exercised with synthetic fixtures. Owned emulator stopped; shared lease released. No Android changes made.
 
-Not verified on physical phones, Safari or Firefox, with very large libraries, or with an extensive corpus of publisher EPUB/PDF variants. PDF rendering is canvas-only; text selection, annotation and OCR are omitted. EPUB publisher CSS/fonts and SVG are excluded by the publication security policy. DRM/encryption, fixed-layout EPUB fidelity, narration, sync and Android integrations are outside this version.
+## Browser reader check
+
+`npm run build`, `npm test` (3 checks), and `node scripts/qa.mjs` pass at the `/Readwings/` production subpath. The journey covers hidden controls, EPUB paging/security, font/position continuity, responsive transitions, chapter return, one Settings fullscreen item with actual entry/exit, PDF navigation, portable backups, Undo, offline reopening, malformed EPUB recovery and denied/unsupported fullscreen handling.
+
+`node scripts/touch-qa.mjs` uses real CDP touch events to check EPUB pinch, saved text size after reload, PDF pinch and one-finger pan. Run the main QA script first to generate its fixtures. Same-book native/web comparison: Garamond 21 sp yields 63 pages, chapter starts 1/19/40 in both. Final reference captures use the same synthetic EPUB/PDF as Android.
+
+## Verification limits
+
+Physical Escape/browser-chrome fullscreen exit, physical phones, Safari/Firefox, extensive publication corpora and very large libraries remain untested. Native animation/hardware controls, publisher styling/fonts, narration/notes/integrations, OCR and PDF selection remain outside delivered web capabilities.

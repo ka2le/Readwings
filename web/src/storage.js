@@ -19,9 +19,9 @@ export async function stored(action, value) {
     tx.onabort = () => reject(tx.error || new Error('Storage operation was interrupted.'));
   });
 }
-export const defaultPrefs = { theme: 'paper', font: 'literata', size: 21, leading: 1.65, zoom: 1 };
+export const defaultPrefs = { theme: 'night', font: 'sans', size: 21, leading: 1.55, zoom: 1, ink: 0.87 };
 export function safePrefs(p = {}) {
-  return { theme: ['paper','day','night'].includes(p.theme) ? p.theme : 'paper', font: ['literata','garamond','sans'].includes(p.font) ? p.font : 'literata', size: clamp(p.size, 14, 38, 21), leading: clamp(p.leading, 1.2, 2.2, 1.65), zoom: clamp(p.zoom, 0.6, 3, 1) };
+  return { theme: ['paper','day','night'].includes(p.theme) ? p.theme : 'night', font: ['literata','garamond','sans'].includes(p.font) ? p.font : 'sans', size: clamp(p.size, 12, 48, 21), leading: clamp(p.leading, 1.2, 2.2, 1.55), zoom: clamp(p.zoom, 1, 4, 1), ink: clamp(p.ink, 0.3, 1, 0.87) };
 }
 export function clamp(n, min, max, fallback = min) { return Number.isFinite(Number(n)) ? Math.max(min, Math.min(max, Number(n))) : fallback; }
-export function safePosition(p = {}) { return { chapter: Math.floor(clamp(p.chapter, 0, 100000)), block: Math.floor(clamp(p.block, 0, 1000000)), fraction: clamp(p.fraction, 0, 1), page: Math.floor(clamp(p.page, 1, 100000, 1)) }; }
+export function safePosition(p = {}) { return { chapter: Math.floor(clamp(p.chapter, 0, 100000)), block: Math.floor(clamp(p.block, 0, 1000000)), fraction: clamp(p.fraction, 0, 1), page: Math.floor(clamp(p.page, 1, 100000, 1)), ...(Number.isFinite(p.offset) ? { offset:Math.floor(clamp(p.offset,0,100000000)) } : {}) }; }
