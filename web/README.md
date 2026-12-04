@@ -12,6 +12,8 @@ Books, places and preferences are stored in the `readwings-web-v1` IndexedDB dat
 
 The production service worker caches only this app's static build, scoped to its project directory. It does not intercept other GitHub Pages projects or upload/cache book content as network responses. Once the first install has completed, the cached app and locally stored books can reopen offline. An updated build becomes active after old app tabs close. Browser storage remains subject to eviction; backups are still necessary.
 
+For libraries larger than 350 MB, export each book separately through **More → Export book backup**. This keeps every exported archive within the import limits, including saved places and preferences.
+
 ## EPUB security and limits
 
 JSZip parses the publication locally. A strict DOMPurify HTML allowlist retains semantic text and raster illustrations; scripts, forms, frames, SVG, publication CSS, remote fonts and external resources are discarded. Raster illustration sources must match an archive manifest entry and become local blob URLs. Only links to spine chapters remain actionable. The resulting document is placed in an iframe sandbox without script permission, with a CSP blocking scripts, connections, external images, forms and base URLs. Reader fonts are bundled locally. Authored layout/CSS and embedded fonts are deliberately replaced with reader typography. EPUB progress is per section, not an asserted whole-book page count. Positions use block/fraction anchors so font changes preserve the passage, approximately within long paragraphs.
