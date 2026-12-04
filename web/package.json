@@ -1,0 +1,22 @@
+{
+  "name": "readwings-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build && node scripts/offline.mjs",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "dompurify": "^3.3.0",
+    "jszip": "^3.10.1",
+    "pdfjs-dist": "^6.5.438"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "pdf-lib": "^1.17.1",
+    "vite": "^7.2.2"
+  }
+}
