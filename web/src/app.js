@@ -8,7 +8,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 const $ = s => document.querySelector(s);
 const app = $('#app');
 const escape = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const state = { books: [], current: null, document: null, chapter: 0, page: 1, generation: 0, query: '', volatile: false };
+const state = { books: [], current: null, document: null, chapter: 0, page: 1, generation: 0, query: '', volatile: false, returnPoint: null };
 const base = new URL('.', location.href);
 let saving, renderTask, removed, opener;
 app.innerHTML = `<input id="bookFiles" type="file" accept=".epub,.pdf" multiple hidden><input id="backupFile" type="file" accept=".zip,.readwings" hidden>
@@ -18,7 +18,7 @@ app.innerHTML = `<input id="bookFiles" type="file" accept=".epub,.pdf" multiple 
 <div id="empty"><p class="empty-title">Your own quiet corner.</p><p>Open an EPUB or PDF to begin.<br>Your books and your place stay here.</p><button id="emptyOpen" class="primary">Choose books</button></div></section>
 <section id="reader" hidden><header class="reader-header"><button id="back">‹ Books</button><div class="book-heading"><h1 id="bookTitle"></h1><p id="bookAuthor"></p></div><details id="appearance"><summary>Appearance</summary><div class="appearance-controls"><label>Page <select id="theme"><option value="paper">Oat paper</option><option value="day">White</option><option value="night">Night</option></select></label><div id="epubAppearance"><label>Font <select id="font"><option value="literata">Literata</option><option value="garamond">EB Garamond</option><option value="sans">Sans serif</option></select></label><label>Text <input id="size" type="range" min="14" max="38" step="1"><output id="sizeValue"></output></label><label>Line spacing <input id="leading" type="range" min="1.2" max="2.2" step="0.05"></label></div><label id="pdfAppearance">Zoom <select id="zoom"><option value="1">Fit width</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option><option value="3">300%</option></select></label></div></details><button class="fullscreen">Fullscreen</button></header>
 <div id="readerMessage" role="status" class="message"></div><div id="readingArea"><iframe id="epubFrame" title="Book text" sandbox="allow-same-origin" referrerpolicy="no-referrer" hidden></iframe><div id="pdfView" tabindex="0" aria-label="PDF page. Use the page controls or arrow keys to navigate." hidden><canvas id="pdfCanvas" role="img"></canvas></div></div>
-<footer class="navigation"><button id="previous" aria-label="Previous page">← <span>Previous</span></button><div class="location"><label id="chapterLabel"><span class="sr-only">Chapter</span><select id="chapters" aria-label="Chapter"></select></label><label id="pageLabel">Page <input id="pageNumber" type="number" min="1" inputmode="numeric"> <span id="pageTotal"></span></label><p id="progress"></p></div><button id="next" aria-label="Next page"><span>Next</span> →</button></footer></section><div id="globalMessage" role="status" class="global-message" hidden></div>`;
+<div id="returnPoint" class="return-point" hidden><button id="returnToPassage">Return to previous passage</button><button id="dismissReturn">Dismiss</button></div><footer class="navigation"><button id="previous" aria-label="Previous page">← <span>Previous</span></button><div class="location"><label id="chapterLabel"><span class="sr-only">Chapter</span><select id="chapters" aria-label="Chapter"></select></label><label id="pageLabel">Page <input id="pageNumber" type="number" min="1" inputmode="numeric"> <span id="pageTotal"></span></label><p id="progress"></p></div><button id="next" aria-label="Next page"><span>Next</span> →</button></footer></section><div id="globalMessage" role="status" class="global-message" hidden></div>`;
 function message(text, reader = false) { $(reader ? '#readerMessage' : '#libraryMessage').textContent = text; }
 function fullscreenState() {
   for (const button of document.querySelectorAll('.fullscreen')) { button.textContent = document.fullscreenElement ? 'Exit fullscreen' : 'Fullscreen'; button.setAttribute('aria-pressed', String(!!document.fullscreenElement)); button.disabled = !document.fullscreenEnabled; if (!document.fullscreenEnabled) button.title = 'This browser does not support fullscreen. Browser controls remain available.'; }
@@ -55,7 +55,7 @@ async function makeBook(file) {
   const format = file.name.toLowerCase().endsWith('.pdf') ? 'pdf' : 'epub';
   let title = file.name.replace(/\.[^.]+$/, ''), author = '';
   if (format === 'epub') { const doc = await openEpub(bytes); title = doc.title || title; author = doc.author; doc.release(); }
-  else { const doc = await loadPdf(bytes); const meta = await doc.getMetadata().catch(() => null); title = meta?.info?.Title || title; author = meta?.info?.Author || ''; await doc.destroy(); }
+  else { const doc = await loadPdf(bytes.slice(0)); const meta = await doc.getMetadata().catch(() => null); title = meta?.info?.Title || title; author = meta?.info?.Author || ''; await doc.loadingTask.destroy(); }
   return { id, format, title: String(title), author: String(author), name: file.name, blob: new Blob([bytes]), prefs: { ...defaultPrefs }, updated: Date.now() };
 }
 $('#bookFiles').onchange = async e => {
@@ -65,7 +65,7 @@ $('#bookFiles').onchange = async e => {
   $('#addBooks').disabled = false;
   if (files.length === 1 && last) openBook(last.id);
 };
-function loadPdf(data) { return pdfjs.getDocument({ data, isEvalSupported: false, cMapUrl: new URL('pdf/cmaps/', base).href, cMapPacked: true, standardFontDataUrl: new URL('pdf/standard_fonts/', base).href, wasmUrl: new URL('pdf/wasm/', base).href, useSystemFonts: true }).promise; }
+async function loadPdf(data) { const task = pdfjs.getDocument({ data, isEvalSupported: false, cMapUrl: new URL('pdf/cmaps/', base).href, cMapPacked: true, standardFontDataUrl: new URL('pdf/standard_fonts/', base).href, wasmUrl: new URL('pdf/wasm/', base).href, useSystemFonts: true }); try { return await task.promise; } catch (error) { await task.destroy(); throw error; } }
 async function openBook(id) {
   await closeDocument();
   const generation = ++state.generation;
@@ -80,7 +80,7 @@ async function openBook(id) {
   try {
     const bytes = await book.blob.arrayBuffer();
     const doc = book.format === 'epub' ? await openEpub(bytes) : await loadPdf(bytes);
-    if (generation !== state.generation) { doc.release?.(); await doc.destroy?.(); return; }
+    if (generation !== state.generation) { doc.release?.(); await doc.loadingTask?.destroy?.(); return; }
     state.document = doc;
     if (book.format === 'epub') {
       $('#chapters').innerHTML = doc.chapters.map((c,i) => `<option value="${i}">${escape(c.label)}</option>`).join('');
@@ -97,6 +97,22 @@ function capturePosition() {
   else { const doc = frameDocument(); if (!doc?.querySelector('main')) return; const list = blocks(doc); let index = list.findIndex(el => el.getBoundingClientRect().bottom > 4); if (index < 0) index = 0; const rect = list[index]?.getBoundingClientRect(); state.current.position = { chapter: state.chapter, block: index, fraction: rect ? clamp(-rect.top / Math.max(1,rect.height),0,1) : 0 }; }
 }
 function scheduleSave() { capturePosition(); clearTimeout(saving); saving = setTimeout(() => { if (state.current) persist(state.current); }, 250); }
+function rememberReturnPoint() {
+  if (!state.document || state.returnPoint) return;
+  capturePosition();
+  if (state.current.position) { state.returnPoint = { ...state.current.position }; $('#returnPoint').hidden = false; }
+}
+function dismissReturnPoint() { state.returnPoint = null; $('#returnPoint').hidden = true; }
+$('#dismissReturn').onclick = () => { dismissReturnPoint(); (state.current?.format === 'pdf' ? $('#pageNumber') : $('#chapters')).focus(); };
+$('#returnToPassage').onclick = async () => {
+  const origin = state.returnPoint; if (!origin || !state.document) return;
+  try {
+    if (state.current.format === 'epub') await showChapter(origin.chapter, origin);
+    else { state.page = origin.page; await showPdf(); }
+    dismissReturnPoint();
+    (state.current.format === 'epub' ? $('#epubFrame') : $('#pdfView')).focus();
+  } catch (error) { readerError(error); }
+};
 async function showChapter(index, position, anchor = '') {
   if (!state.document || state.current.format !== 'epub') return;
   const generation = ++state.generation; state.chapter = Number(index); $('#chapters').value = index;
@@ -112,7 +128,7 @@ async function showChapter(index, position, anchor = '') {
       if (generation !== state.generation) return resolve();
       if (anchor) doc.getElementById(anchor)?.scrollIntoView();
       else if (position) { const el = blocks(doc)[position.block || 0]; if (el) frame.contentWindow.scrollTo(0, el.getBoundingClientRect().top + frame.contentWindow.scrollY + el.getBoundingClientRect().height * (position.fraction || 0)); }
-      doc.addEventListener('click', e => { const link = e.target.closest('a[data-chapter]'); if (link) { e.preventDefault(); showChapter(Number(link.dataset.chapter), null, link.dataset.anchor).catch(readerError); } });
+      doc.addEventListener('click', e => { const link = e.target.closest('a[data-chapter]'); if (link) { e.preventDefault(); rememberReturnPoint(); showChapter(Number(link.dataset.chapter), null, link.dataset.anchor).catch(readerError); } });
       doc.addEventListener('keydown', onKey);
       frame.contentWindow.addEventListener('scroll', () => { scheduleSave(); updateNavigation(); }, { passive: true });
       updateNavigation(); scheduleSave(); resolve();
@@ -156,9 +172,18 @@ async function turn(direction) {
   }
 }
 $('#previous').onclick = () => turn(-1).catch(readerError); $('#next').onclick = () => turn(1).catch(readerError);
-$('#chapters').onchange = e => showChapter(Number(e.target.value)).catch(readerError);
-$('#pageNumber').onchange = e => { state.page = Math.floor(clamp(e.target.value,1,state.document.numPages)); showPdf(); };
-function onKey(e) { if (!state.current || /INPUT|SELECT|TEXTAREA|BUTTON|SUMMARY/.test(e.target.tagName) || e.altKey || e.ctrlKey || e.metaKey) return; const direction = ['ArrowRight','PageDown'].includes(e.key) ? 1 : ['ArrowLeft','PageUp'].includes(e.key) ? -1 : 0; if (direction) { e.preventDefault(); turn(direction).catch(readerError); } }
+$('#chapters').onchange = e => { rememberReturnPoint(); showChapter(Number(e.target.value)).catch(readerError); };
+$('#pageNumber').onchange = e => { if (!state.document) return; const page = Math.floor(clamp(e.target.value,1,state.document.numPages)); if (page !== state.page) rememberReturnPoint(); state.page = page; showPdf(); };
+function onKey(e) {
+  if (e.key === 'Escape') {
+    const panel = document.querySelector('#appearance[open], #libraryTools[open]');
+    if (panel) { panel.open = false; panel.querySelector('summary').focus(); e.preventDefault(); }
+    return;
+  }
+  if (!state.current || /INPUT|SELECT|TEXTAREA|BUTTON|SUMMARY/.test(e.target.tagName) || e.altKey || e.ctrlKey || e.metaKey) return;
+  const direction = ['ArrowRight','PageDown'].includes(e.key) || (e.key === ' ' && !e.shiftKey) ? 1 : ['ArrowLeft','PageUp'].includes(e.key) || (e.key === ' ' && e.shiftKey) ? -1 : 0;
+  if (direction) { e.preventDefault(); turn(direction).catch(readerError); }
+}
 document.addEventListener('keydown', onKey);
 function applyFrameStyle() {
   const doc = frameDocument(), prefs = state.current?.prefs; if (!doc?.getElementById('readerStyle') || !prefs) return;
@@ -177,7 +202,7 @@ for (const key of ['theme','font','size','leading','zoom']) $(`#${key}`).addEven
   else if (key === 'zoom') await showPdf();
   scheduleSave();
 });
-async function closeDocument() { clearTimeout(saving); if (state.current && state.document) { capturePosition(); await persist(state.current); } state.generation++; if (renderTask) { renderTask.cancel(); try { await renderTask.promise; } catch {} renderTask = null; } state.document?.release?.(); await state.document?.destroy?.(); state.document = null; $('#epubFrame').onload = null; $('#epubFrame').srcdoc = ''; }
+async function closeDocument() { clearTimeout(saving); if (state.current && state.document) { capturePosition(); await persist(state.current); } state.generation++; dismissReturnPoint(); if (renderTask) { renderTask.cancel(); try { await renderTask.promise; } catch {} renderTask = null; } state.document?.release?.(); await state.document?.loadingTask?.destroy?.(); state.document = null; $('#epubFrame').onload = null; $('#epubFrame').srcdoc = ''; }
 $('#back').onclick = async () => { await closeDocument(); state.current = null; $('#reader').hidden = true; $('#library').hidden = false; $('#appearance').open = false; document.title = 'Readwings'; drawLibrary(); document.querySelector(`[data-id="${opener}"]`)?.focus(); };
 document.addEventListener('visibilitychange', () => { if (document.hidden && state.current) { capturePosition(); persist(state.current); } });
 let resizeTimer;
