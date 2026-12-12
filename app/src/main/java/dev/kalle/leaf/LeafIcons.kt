@@ -48,6 +48,7 @@ internal object LeafIcons {
     val Brightness = icon("Brightness", circle(12f, 12f, 8f), fills = listOf("M12 4a8 8 0 0 1 0 16z"))
     val Contents = icon("Contents", "M9 7h10", "M9 12h10", "M9 17h7",
         fills = listOf(circle(5f, 7f, 1.2f), circle(5f, 12f, 1.2f), circle(5f, 17f, 1.2f)))
+    val Book = icon("Reading", "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14")
     val Shelf = icon("Shelf", "M5 19V7.5", "M9 19V5", "M13.5 19l2.6-11", "M19 19V9", "M3 19.5h18")
     val ListRows = icon("List", "M4 6.5h4", "M4 12h4", "M4 17.5h4", "M11 6.5h9", "M11 12h9", "M11 17.5h6")
     val Search = icon("Search", circle(10.5f, 10.5f, 6f), "M15 15l5 5")
@@ -70,8 +71,6 @@ internal object LeafIcons {
     val Expand = icon("Expand", "M6 9l6 6 6-6")
     val Collapse = icon("Collapse", "M6 15l6-6 6 6")
     val Checklist = icon("Checklist", "M3 6l2 2 3-4M3 13l2 2 3-4M11 6h10M11 13h10M11 20h7")
-    val Vibration = icon("Vibration", "M9 5h6v14H9zM5 8l-2 4 2 4M19 8l2 4-2 4")
-    val VibrationOff = icon("Vibration off", "M9 5h6v9M15 18v1H9v-8M5 8l-2 4 2 4M19 8l2 4-2 4M3 3l18 18")
     val Folder = icon("Folder", "M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z")
     /** A teacup with steam: the little sign-off on empty states. */
     val Teacup = icon("Teacup", "M4.5 11h12v2.5a5 5 0 0 1-5 5h-2a5 5 0 0 1-5-5z", "M16.5 12.2h1.2a2.1 2.1 0 0 1 0 4.2h-1.6",

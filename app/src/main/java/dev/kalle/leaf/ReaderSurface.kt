@@ -143,7 +143,7 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     init {
         setBackgroundColor(palette.paper)
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-        contentDescription = "Book page. Tap for reading controls. Swipe left for next page, right for previous page. Pinch to resize."
+        updateLanguage()
         isFocusable = true
         scope.launch {
             try {
@@ -157,7 +157,7 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
                         val target = File(context.cacheDir, "${book.id}.pdf")
                         context.contentResolver.openInputStream(android.net.Uri.parse(book.uri))?.use { input ->
                             target.outputStream().use { input.copyTo(it) }
-                        } ?: error("${book.filename} could not be opened.")
+                        } ?: error(ui("@1 could not be opened.", book.filename))
                         PdfRenderer(ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_ONLY))
                     }
                     place = place.copy(chapter = 0, page = place.page.coerceIn(0, pdf!!.pageCount - 1),
@@ -174,8 +174,8 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
             catch (e: Exception) {
                 accessDenied = (book.phoneDiscovered && !PhoneDiscovery.hasAccess(context)) ||
                     generateSequence<Throwable>(e) { it.cause }.any { it is SecurityException }
-                onProblem(if (book.phoneDiscovered && accessDenied) "Allow All files access to reopen ${book.title}."
-                    else e.message ?: "This book could not be opened.")
+                onProblem(if (book.phoneDiscovered && accessDenied) ui("Allow All files access to reopen @1.", book.title)
+                    else e.message ?: "This book could not be opened.".ui())
             }
         }
     }
@@ -189,11 +189,11 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
         return object : ActionMode.Callback2() {
                     private fun trim(menu: Menu) {
                         for(i in menu.size()-1 downTo 0) if(menu.getItem(i).itemId !in setOf(0x4c454147,0x4c454148,android.R.id.textAssist)) menu.removeItem(menu.getItem(i).itemId)
-                        if(menu.findItem(android.R.id.textAssist)==null) menu.add(Menu.NONE,android.R.id.textAssist,0,"Add note")
+                        if(menu.findItem(android.R.id.textAssist)==null) menu.add(Menu.NONE,android.R.id.textAssist,0,"Add note".ui())
                             .setIcon(R.drawable.ic_note).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                        if(menu.findItem(0x4c454147)==null) menu.add(Menu.NONE,0x4c454147,1,"Copy")
+                        if(menu.findItem(0x4c454147)==null) menu.add(Menu.NONE,0x4c454147,1,"Copy".ui())
                             .setIcon(R.drawable.ic_copy).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                        if(menu.findItem(0x4c454148)==null) menu.add(Menu.NONE,0x4c454148,2,"Read aloud from here")
+                        if(menu.findItem(0x4c454148)==null) menu.add(Menu.NONE,0x4c454148,2,"Read aloud from here".ui())
                             .setIcon(R.drawable.ic_audio).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                     }
                     override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
@@ -349,7 +349,7 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
         return speechSourceFactory()()
     }
     internal fun speechSourceFactory(): ()->SpeechSource {
-        check(loaded && !disposed) { "Wait for this book page to finish opening, then try again." }
+        check(loaded && !disposed) { "Wait for this book page to finish opening, then try again.".ui() }
         val appContext=context.applicationContext
         val publication=epub
         val pdfFile=File(appContext.cacheDir,"${book.id}.pdf")
@@ -389,7 +389,13 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
         web?.evaluateJavascript("window.leaf && window.leaf.followNarration($json)",null)
         return false
     }
-    fun chapterTitles(): List<String> = epub?.chapters?.map { it.title }.orEmpty()
+    fun updateLanguage() {
+        contentDescription = "Book page. Tap for reading controls. Swipe left for next page, right for previous page. Pinch to resize.".ui()
+    }
+
+    fun chapterTitles(): List<String> = epub?.chapters?.map { chapter ->
+        chapter.fallbackIndex?.let { ui("Section @1", it) } ?: chapter.title
+    }.orEmpty()
     fun jumpChapter(index: Int) {
         if (index !in (epub?.chapters?.indices ?: IntRange.EMPTY)) return
         leaveStoppedSpeech()
@@ -506,7 +512,7 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     }
 
     private fun endOfBook(direction: Int) {
-        announceForAccessibility(if (direction > 0) "End of book" else "Beginning of book")
+        announceForAccessibility(if (direction > 0) "End of book".ui() else "Beginning of book".ui())
         haptics.play(this, Haptics.Kind.BUMP)
         val t = turnState ?: return
         t.blocked = true
@@ -650,7 +656,7 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
                 place = place.copy(started = true)
                 library.savePlace(book.id, place); onPlace(place); onLoaded(); underlyingReady()
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { awaiting = false; moved = 0; cancelTurn(); onProblem("${book.title}: ${e.message ?: "Could not render this PDF page."}") }
+            catch (e: Exception) { awaiting = false; moved = 0; cancelTurn(); onProblem("${book.title}: ${e.message ?: "Could not render this PDF page.".ui()}") }
         }
     }
 

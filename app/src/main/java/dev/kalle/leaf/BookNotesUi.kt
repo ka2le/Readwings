@@ -44,10 +44,16 @@ internal fun BookNotesRefresh(link: BookNotesLink) {
 
 @Composable
 internal fun BookNotesConnection(link: BookNotesLink, state: BookNotesState) {
+    state.recoveryNotice?.let { message ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(message.messageText(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = link::dismissRecoveryNotice) { Text("Dismiss".ui()) }
+        }
+    }
     state.error?.let { message ->
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Text(message,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
-            TextButton(onClick=link::refresh) { Text("Retry") }
+            Text(message.messageText(),Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+            TextButton(onClick=link::refresh) { Text("Retry".ui()) }
         }
     }
 }
@@ -72,7 +78,7 @@ private fun CommentField(value: String, change: (String, String) -> Unit, label:
             if(active) scope.launch { delay(50); bring.bringIntoView(Rect(rect.left, rect.top - 8f, rect.right + 8f, rect.bottom + 20f)) }
         }, decorationBox = { inner ->
             Box {
-                if (value.isEmpty()) Text("Your thought…", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
+                if (value.isEmpty()) Text("Your thought…".ui(), style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
                 inner()
             }
         })
@@ -83,8 +89,8 @@ internal fun BookNotesPanel(link: BookNotesLink, state: BookNotesState,
     jump: ((BookNotesWire.Passage) -> Unit)? = null, showHeader: Boolean = true) {
     BookNotesConnection(link, state)
     if (showHeader) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(state.title.ifBlank { "Book notes" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        IconAction("Open book note in Sir Knote", LeafIcons.Note, { link.open() })
+        Text(state.title.ifBlank { "Book notes".ui() }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        IconAction("Open book note in Sir Knote".ui(), LeafIcons.Note, { link.open() })
     }
     val candidates = state.candidates
     if (candidates != null) {
@@ -92,16 +98,16 @@ internal fun BookNotesPanel(link: BookNotesLink, state: BookNotesState,
         val focus = remember { FocusRequester() }
         LaunchedEffect(Unit) { focus.requestFocus() }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextField(query, { query = it }, placeholder = { Text("Find a note") }, singleLine = true,
+            TextField(query, { query = it }, placeholder = { Text("Find a note".ui()) }, singleLine = true,
                 modifier = Modifier.weight(1f).focusRequester(focus))
-            IconAction("Close note selection", LeafIcons.Close, link::clearCandidates)
+            IconAction("Close note selection".ui(), LeafIcons.Close, link::clearCandidates)
         }
         val matching = candidates.filter { it.second.contains(query, true) }
-        if (matching.isEmpty()) Text(if (candidates.isEmpty()) "No available notes in Sir Knote" else "No matching notes",
+        if (matching.isEmpty()) Text(if (candidates.isEmpty()) "No available notes in Sir Knote".ui() else "No matching notes".ui(),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 12.dp))
         matching.forEach { (id, title) ->
-            Row(Modifier.fillMaxWidth().clickable { link.link(id) }.semantics { contentDescription = "Link note $title" }
+            Row(Modifier.fillMaxWidth().clickable { link.link(id) }.semantics { contentDescription = ui("Link note @1", title) }
                 .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(id == state.noteId, onClick = null)
                 Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
@@ -109,18 +115,18 @@ internal fun BookNotesPanel(link: BookNotesLink, state: BookNotesState,
         }
         return
     }
-    if (state.entries.isEmpty()) Text("Hold text in the book, then choose Add note.",
+    if (state.entries.isEmpty()) Text("Hold text in the book, then choose Add note.".ui(),
         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(vertical = 12.dp))
     state.entries.forEach { entry ->
         key(entry.id) {
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.Top) {
                 entry.passage?.let { passage ->
-                    Column(Modifier.widthIn(min = 60.dp).then(if (jump != null) Modifier.clickable(onClickLabel = "Read this passage") {
+                    Column(Modifier.widthIn(min = 60.dp).then(if (jump != null) Modifier.clickable(onClickLabel = "Read this passage".ui()) {
                         jump(passage)
                     } else Modifier).padding(horizontal = 6.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text((passage.pageNumber?.toString() ?: "…"), style = MaterialTheme.typography.titleLarge)
-                        Text("%.1f%%".format(java.util.Locale.US, passage.percent), style = MaterialTheme.typography.labelSmall,
+                        Text("%.1f%%".format(AppLanguage.locale, passage.percent), style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -130,12 +136,12 @@ internal fun BookNotesPanel(link: BookNotesLink, state: BookNotesState,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     CommentHistoryActions(entry, link)
-                    CommentField(entry.text, { before, after -> link.editText(entry.id, before, after) }, "Book comment")
+                    CommentField(entry.text, { before, after -> link.editText(entry.id, before, after) }, "Book comment".ui())
                 }
             }
         }
     }
-    TextButton(onClick = link::candidates) { Text("Link an existing Sir Knote note…") }
+    TextButton(onClick = link::candidates) { Text("Link an existing Sir Knote note…".ui()) }
 }
 
 /** A passage's comment stays beside the reading page, and every keystroke is retained. */
@@ -149,28 +155,28 @@ internal fun PassageComment(entry: BookNotesWire.Entry, link: BookNotesLink, sta
     Column(Modifier.fillMaxWidth().heightIn(max=310.dp).verticalScroll(rememberScrollState()).padding(12.dp)) {
         BookNotesConnection(link,state)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top) {
-            IconAction("Open book note in Sir Knote",LeafIcons.Note,{ link.open(entry.id) })
+            IconAction("Open book note in Sir Knote".ui(),LeafIcons.Note,{ link.open(entry.id) })
             Column(Modifier.weight(1f)) {
                 entry.passage?.let {
-                    Text("${it.pageNumber?.toString() ?: "…"}  ·  ${"%.1f%%".format(java.util.Locale.US,it.percent)}",style=MaterialTheme.typography.labelMedium,
+                    Text("${it.pageNumber?.toString() ?: "…"}  ·  ${"%.1f%%".format(AppLanguage.locale,it.percent)}",style=MaterialTheme.typography.labelMedium,
                         color=MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("“${it.quote}”",fontStyle=FontStyle.Italic,style=MaterialTheme.typography.bodySmall,
                         color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(top=4.dp))
                 }
             }
             Box {
-                IconAction("Comment options", LeafIcons.More, { options = true })
+                IconAction("Comment options".ui(), LeafIcons.More, { options = true })
                 DropdownMenu(options, { options = false }) {
-                    DropdownMenuItem(text = { Text("Delete comment") }, onClick = {
+                    DropdownMenuItem(text = { Text("Delete comment".ui()) }, onClick = {
                         options = false
                         if (onDelete != null) onDelete(entry) else { link.remove(entry.id); close() }
                     })
                 }
             }
-            IconAction("Close comment",LeafIcons.Close,close)
+            IconAction("Close comment".ui(),LeafIcons.Close,close)
         }
         CommentHistoryActions(entry, link)
-        CommentField(entry.text,{ before, after -> link.editText(entry.id, before, after) },"Passage comment",
+        CommentField(entry.text,{ before, after -> link.editText(entry.id, before, after) },"Passage comment".ui(),
             modifier=Modifier.fillMaxWidth().focusRequester(requester),minLines=2)
     }
 }
@@ -186,8 +192,8 @@ internal fun BookNotesOverview(book: Book, dismiss: () -> Unit) {
             Column(Modifier.fillMaxWidth().heightIn(max=620.dp).verticalScroll(rememberScrollState()).padding(18.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(book.title,Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
-                    IconAction("Open book note in Sir Knote",LeafIcons.Note,{ link.open() })
-                    IconAction("Close book notes",LeafIcons.Close,dismiss)
+                    IconAction("Open book note in Sir Knote".ui(),LeafIcons.Note,{ link.open() })
+                    IconAction("Close book notes".ui(),LeafIcons.Close,dismiss)
                 }
                 if(state.title.isNotBlank() && state.title!=book.title) Text(state.title,
                     style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(vertical=8.dp))
@@ -201,7 +207,7 @@ internal fun BookNotesOverview(book: Book, dismiss: () -> Unit) {
 private fun CommentHistoryActions(entry: BookNotesWire.Entry, link: BookNotesLink) {
     val undo=link.canUndo(entry.id); val redo=link.canRedo(entry.id)
     if(undo || redo) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
-        if(undo) TextButton(onClick={ link.undoText(entry.id) }) { Text("Undo") }
-        if(redo) TextButton(onClick={ link.redoText(entry.id) }) { Text("Redo") }
+        if(undo) TextButton(onClick={ link.undoText(entry.id) }) { Text("Undo".ui()) }
+        if(redo) TextButton(onClick={ link.redoText(entry.id) }) { Text("Redo".ui()) }
     }
 }

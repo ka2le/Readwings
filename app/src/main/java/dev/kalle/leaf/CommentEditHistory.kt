@@ -1,5 +1,8 @@
 package dev.kalle.leaf
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 /** Text-only, bounded local history. A different remote text establishes a new baseline. */
 internal class CommentEditHistory {
     private data class Edit(val before: String, val after: String, val time: Long, val typing: Boolean)
@@ -40,22 +43,22 @@ internal class CommentEditHistory {
     }
 }
 
-/** Only the comment's text is a precondition: newer page references remain valid. */
-internal fun commentRecoveryApplies(current: List<BookNotesWire.Entry>, before: List<BookNotesWire.Entry>, after: List<BookNotesWire.Entry>): Boolean {
-    val next=after.associateBy { it.id }; val remote=current.associateBy { it.id }
-    return before.filter { it.text!=next[it.id]?.text }.all { remote[it.id]?.text==it.text }
+internal fun changedCommentIds(operation: JSONObject): Set<String> {
+    val before = BookNotesWire.decode(operation.getString("before")).associateBy { it.id }
+    return BookNotesWire.decode(operation.getString("after"))
+        .filter { before[it.id]?.text != it.text }.map { it.id }.toSet()
 }
 
-/** Check recovery chains before replaying their preceding autosaves on reconnection. */
-internal fun conflictingCommentRecoveries(remote: List<BookNotesWire.Entry>, operations: List<Triple<List<BookNotesWire.Entry>,List<BookNotesWire.Entry>,Boolean>>): Set<String> {
-    val ids=operations.filter { it.third }.flatMap { (before,after,_) ->
-        val next=after.associateBy { it.id }; before.filter { it.text!=next[it.id]?.text }.map { it.id }
-    }.toSet()
-    return ids.filter { id ->
-        val edits=operations.filter { (b,a,_) -> b.firstOrNull { it.id==id }!=a.firstOrNull { it.id==id } }
-        val baseline=edits.firstOrNull()?.first?.firstOrNull { it.id==id }?.text
-        val known=edits.flatMap { (b,a,_) -> listOf(b.firstOrNull { it.id==id }?.text,a.firstOrNull { it.id==id }?.text) }.toSet()
-        val text=remote.firstOrNull { it.id==id }?.text
-        if(text==null) baseline!=null else text !in known
-    }.toSet()
+/** Old providers ignore unknown extras on ordinary writes. Never send guarded text that way. */
+internal fun replayAction(checkedText: Boolean, pending: JSONArray): String? {
+    val op = pending.getJSONObject(0)
+    val changed = changedCommentIds(op)
+    if (changed.isEmpty()) return "notesApply"
+    if (checkedText) return "notesApplyChecked"
+    // Insert-only deltas already preserve existing remote rows on legacy providers.
+    val existing = BookNotesWire.decode(op.getString("before")).map { it.id }.toSet()
+    val guarded = changed.intersect(existing)
+    return if ((0 until pending.length()).map { pending.getJSONObject(it) }.any { later ->
+        later.optBoolean("history") && changedCommentIds(later).any { it in guarded }
+    }) null else "notesApply"
 }

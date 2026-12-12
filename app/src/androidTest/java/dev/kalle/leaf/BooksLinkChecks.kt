@@ -107,7 +107,18 @@ internal class BooksLinkChecks(private val runner: Instrumentation) {
             call("connect",Bundle().apply { putString("token",prefs.getString("books-link-token",null)); putString("items",BooksWire.encode(initial.wire())) })
             check("Reconnecting does not duplicate migrated occurrences",call("read").size==2)
             activity=runner.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
-            tap("Settings"); tap("Books to get"); tap("Add book"); text("Added in Readwing")
+            tap("Settings")
+            for (label in listOf("Books to get", "Add book")) {
+                repeat(5) {
+                    if (find(label)?.isVisibleToUser != true) {
+                        nodes().firstOrNull { it.isScrollable && it.className == "android.widget.ScrollView" }
+                            ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                        runner.waitForIdleSync(); SystemClock.sleep(300)
+                    }
+                }
+                tap(label)
+            }
+            text("Added in Readwing")
             key(KeyEvent.KEYCODE_ENTER); runner.waitForIdleSync(); SystemClock.sleep(300)
             await("Readwing UI save") { call("read").any { it.text=="Added in Readwing" } }
             check("Typing in Readwing writes through the real provider",call("read").any { it.text=="Added in Readwing" })

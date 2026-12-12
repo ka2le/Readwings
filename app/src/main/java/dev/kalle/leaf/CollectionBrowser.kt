@@ -95,7 +95,7 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
     var lastBrowse by remember { mutableStateOf(Triple(mode, path, navigationVersion)) }
     fun change(next: LibraryLayout): Boolean = try {
         library.shelves.update(next); layout = library.shelves.layout; message = null; recentChange = true; true
-    } catch (e: Exception) { message = e.message ?: "Could not save shelves. Try again."; false }
+    } catch (e: Exception) { message = e.message ?: "Could not save shelves. Try again.".ui(); false }
     fun createShelf() {
         if (shelfName.isBlank()) return
         val shelf = BookShelfRecord(UUID.randomUUID().toString(), shelfName.trim(), folder)
@@ -133,7 +133,7 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
         "copies" -> ordinary.filter { b -> b.id in candidateIds || layout.merged.any { b.id in it } }
         else -> if (currentShelf != null) layout.members(currentShelf, ordinary, library::info) else ordinary
     }
-    val view = remember(browsing, mode, path, query, revision) { collectionView(browsing, library::info,
+    val view = remember(browsing, mode, path, query, revision, AppLanguage.locale) { collectionView(browsing, library::info,
         if (currentShelf != null || section != "books") BrowseMode.ALL else mode,
         if (currentShelf != null || section != "books") emptyList() else path, query) }
     val groupMap = layout.copies(browsing, library::info).flatMap { group -> group.map { it.id to group } }.toMap()
@@ -222,10 +222,10 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
     }
     fun Modifier.dragHandle(id: String, describe: Boolean = true): Modifier = onGloballyPositioned { bounds["handle:$id"] = it.boundsInRoot() }
         .semantics {
-            if (describe) contentDescription = if (id.startsWith("shelf:")) "Drag to reorder shelf" else "Drag to reorder book or move to a shelf"
-            customActions = listOf(CustomAccessibilityAction("Move earlier") { reorder(id, -1) },
-                CustomAccessibilityAction("Move later") { reorder(id, 1) }) +
-                if (id.startsWith("book:")) listOf(CustomAccessibilityAction("Select for moving to a shelf") {
+            if (describe) contentDescription = if (id.startsWith("shelf:")) "Drag to reorder shelf".ui() else "Drag to reorder book or move to a shelf".ui()
+            customActions = listOf(CustomAccessibilityAction("Move earlier".ui()) { reorder(id, -1) },
+                CustomAccessibilityAction("Move later".ui()) { reorder(id, 1) }) +
+                if (id.startsWith("book:")) listOf(CustomAccessibilityAction("Select for moving to a shelf".ui()) {
                     val bookId = rowDrags[id]?.book?.id ?: return@CustomAccessibilityAction false
                     selected = groupMap[bookId].orEmpty().map { it.id }.toSet().ifEmpty { setOf(bookId) }; true
                 }) else emptyList()
@@ -253,12 +253,12 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
         val favourite = ids.all { it in layout.favourites }
         val pinned = ids.all { it in layout.pinned }
         return listOf(
-            BookAction(if (read) "Mark as unread" else "Mark as read") { ids.forEach { library.setRead(it, !read) }; readVersion++ },
-            BookAction(if (favourite) "Remove from favourites" else "Add to favourites") { change(layout.copy(favourites = toggle(ids, layout.favourites))) },
-            BookAction(if (pinned) "Unpin" else "Pin to the front") { change(layout.copy(pinned = toggle(ids, layout.pinned))) },
-            BookAction("Book notes…") { notesBook=book },
-            BookAction("Move to a shelf…") { selected = ids },
-            BookAction("Hide everywhere") { change(layout.copy(hidden = layout.hidden + ids)) })
+            BookAction(if (read) "Mark as unread".ui() else "Mark as read".ui()) { ids.forEach { library.setRead(it, !read) }; readVersion++ },
+            BookAction(if (favourite) "Remove from favourites".ui() else "Add to favourites".ui()) { change(layout.copy(favourites = toggle(ids, layout.favourites))) },
+            BookAction(if (pinned) "Unpin".ui() else "Pin to the front".ui()) { change(layout.copy(pinned = toggle(ids, layout.pinned))) },
+            BookAction("Book notes…".ui()) { notesBook=book },
+            BookAction("Move to a shelf…".ui()) { selected = ids },
+            BookAction("Hide everywhere".ui()) { change(layout.copy(hidden = layout.hidden + ids)) })
     }
     /** The panel's pen: this book's own state first, then where it lives, then removal. */
     fun panelMenu(book: Book): List<List<BookAction>> {
@@ -268,15 +268,15 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
         val organizing = actionsFor(book)
         return listOf(
             listOfNotNull(organizing.first(),
-                BookAction("Reset progress…") { resetting = book }.takeIf { started },
-                BookAction("Copy title") {
+                BookAction("Reset progress…".ui()) { resetting = book }.takeIf { started },
+                BookAction("Copy title".ui()) {
                     context.getSystemService(android.content.ClipboardManager::class.java)
-                        ?.setPrimaryClip(android.content.ClipData.newPlainText("Book title", title))
+                        ?.setPrimaryClip(android.content.ClipData.newPlainText("Book title".ui(), title))
                     // Android 13 and later confirm a copy on their own.
-                    if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(context, "Title copied", android.widget.Toast.LENGTH_SHORT).show()
+                    if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(context, "Title copied".ui(), android.widget.Toast.LENGTH_SHORT).show()
                 }),
             organizing.drop(1),
-            listOf(BookAction("Remove from Readwing") { change(layout.copy(removed = layout.removed + ids)) }))
+            listOf(BookAction("Remove from Readwing".ui()) { change(layout.copy(removed = layout.removed + ids)) }))
     }
     // Requests from Settings: open a view of the collection or start a new shelf.
     LaunchedEffect(request) {
@@ -302,51 +302,51 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(LeafIcons.Drag, null, Modifier.size(48.dp).dragHandle(id).padding(13.dp), tint = colors.onSurfaceVariant)
                 if (selected.isNotEmpty()) Checkbox(ids.all { it in selected }, { selected = toggle(ids, selected) },
-                    modifier = Modifier.size(48.dp).semantics { contentDescription = "Select ${library.info(book).title}" })
+                    modifier = Modifier.size(48.dp).semantics { contentDescription = ui("Select @1", library.info(book).title) })
                 Column(Modifier.weight(1f)) {
                     BookRow(book, library.place(book.id), library.info(book), showSeries = !rows.hasSeries && mode != BrowseMode.SERIES, showCover = false,
                         isRead = library.isRead(book.id),
-                        actionLabel = if (selected.isNotEmpty()) "${if (ids.all { it in selected }) "Deselect" else "Select"} ${library.info(book).title}" else null,
+                        actionLabel = if (selected.isNotEmpty()) "${if (ids.all { it in selected }) "Deselect".ui() else "Select".ui()} ${library.info(book).title}" else null,
                         onOpen = { if (selected.isNotEmpty()) selected = toggle(ids, selected) else { markFocused(book); onOpen(library.readingBook(book)) } })
                     if (layout.pinned.any { it in ids } || layout.favourites.any { it in ids }) Text(
-                        listOfNotNull("Pinned".takeIf { layout.pinned.any { it in ids } }, "Favourite".takeIf { layout.favourites.any { it in ids } }).joinToString(" · "),
+                        listOfNotNull("Pinned".ui().takeIf { layout.pinned.any { it in ids } }, "Favourite".ui().takeIf { layout.favourites.any { it in ids } }).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall, color = colors.primary)
                 }
                 var menu by remember { mutableStateOf(false) }
                 Box {
-                    IconAction("Actions for ${library.info(book).title}", LeafIcons.More, { markFocused(book); menu = true })
+                    IconAction(ui("Actions for @1", library.info(book).title), LeafIcons.More, { markFocused(book); menu = true })
                     DropdownMenu(menu, { menu = false }, shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)) {
-                        DropdownMenuItem({ Text("Book notes…") }, { menu=false; notesBook=book })
-                        DropdownMenuItem({ Text("Select") }, { menu = false; selected = toggle(ids, selected) })
+                        DropdownMenuItem({ Text("Book notes…".ui()) }, { menu=false; notesBook=book })
+                        DropdownMenuItem({ Text("Select".ui()) }, { menu = false; selected = toggle(ids, selected) })
                         val read = ids.all { library.isRead(it) }
-                        DropdownMenuItem({ Text(if (read) "Mark as unread" else "Mark as read") }, { menu = false; ids.forEach { library.setRead(it, !read) }; readVersion++ })
-                        DropdownMenuItem({ Text(if (ids.all { it in layout.pinned }) "Unpin" else "Pin") }, { menu = false; change(layout.copy(pinned = toggle(ids, layout.pinned))) })
-                        DropdownMenuItem({ Text(if (ids.all { it in layout.favourites }) "Unfavourite" else "Favourite") }, { menu = false; change(layout.copy(favourites = toggle(ids, layout.favourites))) })
-                        DropdownMenuItem({ Text(if (section == "hidden") "Unhide book" else "Hide everywhere") }, {
+                        DropdownMenuItem({ Text(if (read) "Mark as unread".ui() else "Mark as read".ui()) }, { menu = false; ids.forEach { library.setRead(it, !read) }; readVersion++ })
+                        DropdownMenuItem({ Text(if (ids.all { it in layout.pinned }) "Unpin".ui() else "Pin".ui()) }, { menu = false; change(layout.copy(pinned = toggle(ids, layout.pinned))) })
+                        DropdownMenuItem({ Text(if (ids.all { it in layout.favourites }) "Unfavourite".ui() else "Favourite".ui()) }, { menu = false; change(layout.copy(favourites = toggle(ids, layout.favourites))) })
+                        DropdownMenuItem({ Text(if (section == "hidden") "Unhide book".ui() else "Hide everywhere".ui()) }, {
                             menu = false
                             if (section == "hidden") change(layout.copy(hidden = layout.hidden - ids,
                                 shelves = shelves.map { s -> if (s.hidden && layout.members(s, books, library::info).any { it.id in ids }) s.copy(hidden = false) else s }))
                             else change(layout.copy(hidden = layout.hidden + ids))
                         })
-                        DropdownMenuItem({ Text(if (section == "removed") "Restore to Readwing" else "Remove from Readwing") }, { menu = false
+                        DropdownMenuItem({ Text(if (section == "removed") "Restore to Readwing".ui() else "Remove from Readwing".ui()) }, { menu = false
                             change(layout.copy(removed = if (section == "removed") layout.removed - ids else layout.removed + ids)) })
-                        if (rowShelf != null && rowShelf.rule.isEmpty()) DropdownMenuItem({ Text("Remove from this shelf") }, {
+                        if (rowShelf != null && rowShelf.rule.isEmpty()) DropdownMenuItem({ Text("Remove from this shelf".ui()) }, {
                             menu = false; saveShelf(rowShelf.copy(members = rowShelf.members - ids)) })
-                        if (layout.merged.any { g -> g.any { it in ids } }) DropdownMenuItem({ Text("Separate merged entries") }, {
+                        if (layout.merged.any { g -> g.any { it in ids } }) DropdownMenuItem({ Text("Separate merged entries".ui()) }, {
                             menu = false; change(layout.copy(merged = layout.merged.filterNot { g -> g.any { it in ids } }, groupCopies = false)) })
                     }
                 }
             }
             if (group.size > 1) {
                 TextButton(shape = RoundedCornerShape(4.dp), onClick = { expanded = if (book.id in expanded) expanded - book.id else expanded + book.id }) {
-                    Text("${group.size} ${if (layout.merged.any { g -> book.id in g }) "merged editions" else "possible copies"} · ${if (book.id in expanded) "Close" else "Review"}") }
+                    Text("${group.size} ${if (layout.merged.any { g -> book.id in g }) "merged editions".ui() else "possible copies".ui()} · ${if (book.id in expanded) "Close".ui() else "Review".ui()}") }
                 if (book.id in expanded) group.forEach { copy ->
                     Row(Modifier.padding(start = 44.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).clickable { markFocused(copy); onOpen(library.readingBook(copy)) }.padding(vertical = 8.dp)) {
                             Text(copy.filename, style = MaterialTheme.typography.bodyMedium)
                             Text(copy.sourceFolder.ifBlank { copy.format.uppercase() }, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         }
-                        TextButton(shape = RoundedCornerShape(4.dp), onClick = { change(layout.copy(removed = layout.removed + copy.id)) }) { Text("Remove") }
+                        TextButton(shape = RoundedCornerShape(4.dp), onClick = { change(layout.copy(removed = layout.removed + copy.id)) }) { Text("Remove".ui()) }
                     }
                 }
             } else if (section == "copies" || section == "removed") Text(book.filename,
@@ -362,13 +362,13 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
             .background(if (dragging != null && bounds[id]?.contains(dragAt) == true) colors.primaryContainer else colors.background),
             verticalAlignment = Alignment.CenterVertically) {
             // The name is the handle: tap to open the shelf, long-press and drag to move it.
-            Column(Modifier.weight(1f).dragHandle(id, describe = false).clickable(onClickLabel = "Open ${shelf.name}") { chooseShelf(shelf) }
+            Column(Modifier.weight(1f).dragHandle(id, describe = false).clickable(onClickLabel = ui("Open @1", shelf.displayName)) { chooseShelf(shelf) }
                 .padding(start = 4.dp, top = 18.dp, bottom = 10.dp)) {
-                Text(shelf.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                Text(shelf.displayName, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() })
-                if (!shelf.folder) Text("Tag", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                if (!shelf.folder) Text("Tag".ui(), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             }
-            if (selected.isNotEmpty()) Text(if (shelf.folder) "Move here" else "Tag here", style = MaterialTheme.typography.labelMedium,
+            if (selected.isNotEmpty()) Text(if (shelf.folder) "Move here".ui() else "Tag here".ui(), style = MaterialTheme.typography.labelMedium,
                 color = colors.primary, modifier = Modifier.clickable { chooseShelf(shelf) }.padding(12.dp))
         }
     }
@@ -376,23 +376,23 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
         if (selected.isEmpty() && !newShelf && (inContext || (library.shelves.canUndo && recentChange))) FlowRow(Modifier.fillMaxWidth(),
             horizontalArrangement = if (inContext) Arrangement.Start else Arrangement.End, verticalArrangement = Arrangement.Center) {
             if (inContext) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                IconAction("Back to all books", LeafIcons.Back, { activeShelf = null; section = "books" })
-                if (currentShelf != null) BasicTextField(currentShelf.name, { saveShelf(currentShelf.copy(name = it)) },
-                    modifier = Modifier.weight(1f).semantics { contentDescription = "Shelf name" }, maxLines = 2,
+                IconAction("Back to all books".ui(), LeafIcons.Back, { activeShelf = null; section = "books" })
+                if (currentShelf != null) BasicTextField(currentShelf.displayName, { saveShelf(currentShelf.copy(name = it)) },
+                    modifier = Modifier.weight(1f).semantics { contentDescription = "Shelf name".ui() }, maxLines = 2,
                     textStyle = MaterialTheme.typography.titleLarge.copy(color = colors.onSurface),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }))
                 else Text(when (section) {
-                    "favourites" -> "Favourites"; "copies" -> "Duplicates"; "hidden" -> "Hidden books"; else -> "Removed from Readwing"
+                    "favourites" -> "Favourites".ui(); "copies" -> "Duplicates".ui(); "hidden" -> "Hidden books".ui(); else -> "Removed from Readwing".ui()
                 }, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (currentShelf != null) {
-                    TextButton(shape = RoundedCornerShape(4.dp), onClick = { toggleSort(currentShelf) }) { Text(if (sort == "author") "Author" else "Title") }
+                    TextButton(shape = RoundedCornerShape(4.dp), onClick = { toggleSort(currentShelf) }) { Text(if (sort == "author") "Author".ui() else "Title".ui()) }
                     var shelfMenu by remember { mutableStateOf(false) }
                     Box {
-                        IconAction("Actions for shelf ${currentShelf.name}", LeafIcons.More, { shelfMenu = true })
+                        IconAction(ui("Actions for shelf @1", currentShelf.displayName), LeafIcons.More, { shelfMenu = true })
                         DropdownMenu(shelfMenu, { shelfMenu = false }, shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)) {
-                            DropdownMenuItem({ Text("Hide everywhere") }, { shelfMenu = false; saveShelf(currentShelf.copy(hidden = true)) })
-                            if (currentShelf.rule != "category") DropdownMenuItem({ Text(if (currentShelf.folder) "Convert to tag" else "Convert to folder") }, {
+                            DropdownMenuItem({ Text("Hide everywhere".ui()) }, { shelfMenu = false; saveShelf(currentShelf.copy(hidden = true)) })
+                            if (currentShelf.rule != "category") DropdownMenuItem({ Text(if (currentShelf.folder) "Convert to tag".ui() else "Convert to folder".ui()) }, {
                                 shelfMenu = false
                                 val ids = layout.members(currentShelf, books, library::info).map { it.id }.toSet()
                                 val converted = currentShelf.copy(folder = !currentShelf.folder, rule = "", value = "", members = ids.toList())
@@ -406,58 +406,58 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
             if (library.shelves.canUndo && recentChange) TextButton(shape = RoundedCornerShape(4.dp), onClick = {
                 try { library.shelves.undo(); layout = library.shelves.layout; message = null; recentChange = false }
                 catch (e: Exception) { message = e.message }
-            }) { Text("Undo") }
+            }) { Text("Undo".ui()) }
         }
         if (newShelf) Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            OutlinedTextField(shelfName, { shelfName = it; library.shelfDraft = it }, label = { Text("Shelf name") }, singleLine = true,
+            OutlinedTextField(shelfName, { shelfName = it; library.shelfDraft = it }, label = { Text("Shelf name".ui()) }, singleLine = true,
                 modifier = Modifier.fillMaxWidth().focusRequester(shelfFocus), shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { createShelf() }))
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.Center) {
-                TextButton(shape = RoundedCornerShape(4.dp), onClick = { folder = !folder }) { Text(if (folder) "Folder · one home" else "Tag · can overlap") }
+                TextButton(shape = RoundedCornerShape(4.dp), onClick = { folder = !folder }) { Text(if (folder) "Folder · one home".ui() else "Tag · can overlap".ui()) }
                 Row {
-                    TextButton(shape = RoundedCornerShape(4.dp), onClick = { newShelf = false; keyboard?.hide() }) { Text("Done") }
-                    TextButton(shape = RoundedCornerShape(4.dp), onClick = { createShelf() }, enabled = shelfName.isNotBlank()) { Text("Create") }
+                    TextButton(shape = RoundedCornerShape(4.dp), onClick = { newShelf = false; keyboard?.hide() }) { Text("Done".ui()) }
+                    TextButton(shape = RoundedCornerShape(4.dp), onClick = { createShelf() }, enabled = shelfName.isNotBlank()) { Text("Create".ui()) }
                 }
             }
         }
         if (selected.isNotEmpty()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("${selected.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                if (!newShelf) TextButton(shape = RoundedCornerShape(4.dp), onClick = { newShelf = true; keyboard?.show() }) { Text("+ Shelf") }
+                Text(ui("@1 selected", selected.size), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                if (!newShelf) TextButton(shape = RoundedCornerShape(4.dp), onClick = { newShelf = true; keyboard?.show() }) { Text("+ Shelf".ui()) }
                 var selectionMenu by remember { mutableStateOf(false) }
                 Box {
-                    IconAction("Actions for selected books", LeafIcons.More, { selectionMenu = true })
+                    IconAction("Actions for selected books".ui(), LeafIcons.More, { selectionMenu = true })
                     DropdownMenu(selectionMenu, { selectionMenu = false }, shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)) {
                         val targets = books.filter { it.id in selected }
                         val read = targets.isNotEmpty() && targets.all { library.isRead(it.id) }
-                        DropdownMenuItem({ Text((if (read) "Mark as unread" else "Mark as read") +
-                            if (targets.size == 1) ": ${library.info(targets.first()).title}" else " · ${targets.size} books") }, {
+                        DropdownMenuItem({ Text((if (read) "Mark as unread".ui() else "Mark as read".ui()) +
+                            if (targets.size == 1) ": ${library.info(targets.first()).title}" else ui(" · @1 books", targets.size)) }, {
                             selectionMenu = false; targets.forEach { library.setRead(it.id, !read) }; readVersion++ })
-                        DropdownMenuItem({ Text(if (selected.all { it in layout.pinned }) "Unpin" else "Pin") }, {
+                        DropdownMenuItem({ Text(if (selected.all { it in layout.pinned }) "Unpin".ui() else "Pin".ui()) }, {
                             selectionMenu = false; if (change(layout.copy(pinned = toggle(selected, layout.pinned)))) selected = emptySet() })
-                        DropdownMenuItem({ Text(if (selected.all { it in layout.favourites }) "Unfavourite" else "Favourite") }, {
+                        DropdownMenuItem({ Text(if (selected.all { it in layout.favourites }) "Unfavourite".ui() else "Favourite".ui()) }, {
                             selectionMenu = false; if (change(layout.copy(favourites = toggle(selected, layout.favourites)))) selected = emptySet() })
-                        DropdownMenuItem({ Text("Hide") }, {
+                        DropdownMenuItem({ Text("Hide".ui()) }, {
                             selectionMenu = false; if (change(layout.copy(hidden = layout.hidden + selected))) selected = emptySet() })
-                        DropdownMenuItem({ Text("Remove from Readwing") }, {
+                        DropdownMenuItem({ Text("Remove from Readwing".ui()) }, {
                             selectionMenu = false; if (change(layout.copy(removed = layout.removed + selected))) selected = emptySet() })
-                        if (selected.size > 1) DropdownMenuItem({ Text("Merge entries") }, {
+                        if (selected.size > 1) DropdownMenuItem({ Text("Merge entries".ui()) }, {
                             selectionMenu = false; if (change(layout.merge(selected))) selected = emptySet() })
-                        DropdownMenuItem({ Text("Select all here") }, { selectionMenu = false; selected = view.books.map { it.id }.toSet() })
+                        DropdownMenuItem({ Text("Select all here".ui()) }, { selectionMenu = false; selected = view.books.map { it.id }.toSet() })
                     }
                 }
-                TextButton(shape = RoundedCornerShape(4.dp), onClick = { selected = emptySet() }) { Text("Done") }
+                TextButton(shape = RoundedCornerShape(4.dp), onClick = { selected = emptySet() }) { Text("Done".ui()) }
             }
-            Text("Tap a folder to move, or a tag to add selected books.",
+            Text("Tap a folder to move, or a tag to add selected books.".ui(),
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
         if (section == "copies") Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(layout.groupCopies, { change(layout.copy(groupCopies = it)) })
-            Text("Group matching title + author", style = MaterialTheme.typography.bodyMedium)
+            Text("Group matching title + author".ui(), style = MaterialTheme.typography.bodyMedium)
         }
-        if (message != null) Text(message!!, color = colors.error, modifier = Modifier.padding(vertical = 8.dp))
-        if (dragging != null) Text("Drop on a shelf to move, or on a book to reorder.", color = colors.primary,
+        if (message != null) Text(message!!.messageText(), color = colors.error, modifier = Modifier.padding(vertical = 8.dp))
+        if (dragging != null) Text("Drop on a shelf to move, or on a book to reorder.".ui(), color = colors.primary,
             style = MaterialTheme.typography.bodySmall)
         val spinesShown = shelfView && selected.isEmpty() && !newShelf && section == "books" && (rootShelves || ordered.isNotEmpty())
         if (spinesShown) CurrentBookPanel(currentBook, ordinary,
@@ -466,10 +466,10 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
             onOpen = { book -> markFocused(book); onOpen(library.readingBook(book)) })
         resetting?.let { book ->
             AlertDialog(onDismissRequest = { resetting = null },
-                title = { Text("Reset progress?") },
-                text = { Text("${library.info(book).title} goes back to the first page and is marked unread.") },
-                confirmButton = { TextButton(onClick = { groupIds(book).forEach(library::resetProgress); readVersion++; resetting = null }) { Text("Reset") } },
-                dismissButton = { TextButton(onClick = { resetting = null }) { Text("Cancel") } },
+                title = { Text("Reset progress?".ui()) },
+                text = { Text(ui("@1 goes back to the first page and is marked unread.", library.info(book).title)) },
+                confirmButton = { TextButton(onClick = { groupIds(book).forEach(library::resetProgress); readVersion++; resetting = null }) { Text("Reset".ui()) } },
+                dismissButton = { TextButton(onClick = { resetting = null }) { Text("Cancel".ui()) } },
                 containerColor = colors.surfaceContainerLow)
         }
         LazyColumn(state = list, modifier = Modifier.weight(1f).onGloballyPositioned { bounds["viewport"] = it.boundsInRoot() },
@@ -501,7 +501,7 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
                         Text(group.label, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         MiniShelf(group.sample, Modifier.width(64.dp))
                     }
-                    IconAction("Hide ${group.name} everywhere", LeafIcons.Eye, {
+                    IconAction(ui("Hide @1 everywhere", group.name), LeafIcons.Eye, {
                         val rule = when (mode) { BrowseMode.SERIES -> "series"; BrowseMode.GENRES -> "genre"; BrowseMode.AUTHORS -> "author"; else -> "" }
                         saveShelf(BookShelfRecord("excluded:$rule:${group.name}", group.name, false, hidden = true, rule = rule, value = group.name))
                     })
@@ -509,7 +509,7 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
                 HorizontalDivider(color = colors.outlineVariant)
             }
             if (!rootShelves && ordered.isEmpty() && view.groups.isEmpty()) item {
-                Text(if (section == "copies") "No matching copies found." else "No books here.", Modifier.padding(vertical = 24.dp), color = colors.onSurfaceVariant)
+                Text(if (section == "copies") "No matching copies found.".ui() else "No books here.".ui(), Modifier.padding(vertical = 24.dp), color = colors.onSurfaceVariant)
             }
             if (!rootShelves && shelfView && ordered.isNotEmpty() && selected.isEmpty() && section == "books") item("spines") {
                 BookShelf(ordered, library, scrollKey, revision + readVersion + layout.hashCode(), haptics, onOpen = { onOpen(library.readingBook(it)) },
@@ -523,15 +523,15 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
             if (activeShelf == null) {
                 items(shelves.filter { it.hidden }, key = { "hidden:${it.id}" }) { shelf ->
                     Row(Modifier.fillMaxWidth().alpha(.5f), verticalAlignment = Alignment.CenterVertically) {
-                        Text(shelf.name, Modifier.weight(1f).padding(vertical = 16.dp), style = MaterialTheme.typography.titleLarge,
+                        Text(shelf.displayName, Modifier.weight(1f).padding(vertical = 16.dp), style = MaterialTheme.typography.titleLarge,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        IconAction("Show ${shelf.name} everywhere", LeafIcons.EyeOff, { saveShelf(shelf.copy(hidden = false)) })
+                        IconAction(ui("Show @1 everywhere", shelf.displayName), LeafIcons.EyeOff, { saveShelf(shelf.copy(hidden = false)) })
                     }
                     HorizontalDivider(color = colors.outlineVariant)
                 }
                 item("hidden-books") { Row {
-                    TextButton(shape = RoundedCornerShape(4.dp), onClick = { section = if (section == "hidden") "books" else "hidden" }) { Text(if (section == "hidden") "All books" else "Hidden books") }
-                    if (layout.removed.isNotEmpty()) TextButton(shape = RoundedCornerShape(4.dp), onClick = { section = if (section == "removed") "books" else "removed" }) { Text(if (section == "removed") "All books" else "Removed from Readwing") }
+                    TextButton(shape = RoundedCornerShape(4.dp), onClick = { section = if (section == "hidden") "books" else "hidden" }) { Text(if (section == "hidden") "All books".ui() else "Hidden books".ui()) }
+                    if (layout.removed.isNotEmpty()) TextButton(shape = RoundedCornerShape(4.dp), onClick = { section = if (section == "removed") "books" else "removed" }) { Text(if (section == "removed") "All books".ui() else "Removed from Readwing".ui()) }
                 } }
             }
         }

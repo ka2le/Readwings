@@ -264,7 +264,7 @@ class ReaderChecks : Instrumentation() {
             check("Shelf menu persists global hiding from the rendered library", Library(targetContext).shelves.layout.hiddenIds(store.books, store::info).containsAll(moved))
             screenshot("shelves-hidden")
             // New shelves start from Settings, which now holds the collection's actions.
-            tap("Settings"); tap("New shelf")
+            tap("Settings"); tap("Collection"); tap("New shelf")
             val editable = nodes().firstOrNull { it.isEditable } ?: error("Shelf name field missing")
             editable.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Second shelf")
@@ -297,6 +297,11 @@ class ReaderChecks : Instrumentation() {
                 var rendered = false
                 runOnMainSync { rendered = (reader.getChildAt(0) as? android.widget.ImageView)?.drawable != null }
                 rendered
+            }
+            // The chapter can render before background pagination finishes writing bookPage/bookPages.
+            // Take the full Place baseline only once those fields are available.
+            if (epub.format == "epub") await("Controls whole-book pagination", 30000) {
+                store.place(epub.id).let { it.bookPage != null && it.bookPages != null }
             }
             val place = store.place(epub.id)
             // Dispatch deterministic touch times through the real reader; include Android-style batching.

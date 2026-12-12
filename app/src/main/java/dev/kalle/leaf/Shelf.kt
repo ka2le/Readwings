@@ -189,15 +189,15 @@ internal fun BookShelf(books: List<Book>, library: Library, scrollKey: String, r
     Column(modifier) {
         Canvas(Modifier.fillMaxWidth().height(ShelfBookHeight + 46.dp)
             .semantics {
-                contentDescription = "Shelf. ${focusInfo.title}" + (shownAuthors(focusInfo.authors).firstOrNull()?.let { " by $it" } ?: "") +
-                    ". Book ${focused + 1} of ${books.size}." +
-                    (sectionPaths[focused].takeIf { it.isNotEmpty() }?.joinToString(" › ", prefix = " Section: ") { it.label() } ?: "")
+                contentDescription = ui("Shelf. @1", focusInfo.title) + (shownAuthors(focusInfo.authors).firstOrNull()?.let { ui(" by @1", it) } ?: "") +
+                    ui(". Book @1 of @2.", focused + 1, books.size) +
+                    (sectionPaths[focused].takeIf { it.isNotEmpty() }?.joinToString(" › ", prefix = " Section: ".ui()) { it.label() } ?: "")
                 customActions = listOf(
-                    CustomAccessibilityAction("Next book") { settle(focused + 1); true },
-                    CustomAccessibilityAction("Previous book") { settle(focused - 1); true }) +
+                    CustomAccessibilityAction("Next book".ui()) { settle(focused + 1); true },
+                    CustomAccessibilityAction("Previous book".ui()) { settle(focused - 1); true }) +
                     (bookActions?.invoke(books[focused]).orEmpty().map { action ->
                         CustomAccessibilityAction(action.label) { action.run(); true } })
-                onClick(label = "Read ${focusInfo.title}") { reportFocus?.invoke(books[focused]); onOpen(books[focused]); true }
+                onClick(label = ui("Read @1", focusInfo.title)) { reportFocus?.invoke(books[focused]); onOpen(books[focused]); true }
             }
             .draggable(dragState, Orientation.Horizontal,
                 onDragStarted = { motion?.cancel(); menuFor = null },
@@ -260,7 +260,7 @@ internal fun BookShelf(books: List<Book>, library: Library, scrollKey: String, r
         Box(Modifier.fillMaxWidth()) {
             if (showDetails) AnimatedContent(focused, transitionSpec = {
                 (fadeIn(tween(220, 60)) + slideInVertically(tween(260)) { it / 6 }) togetherWith (fadeOut(tween(120)))
-            }, label = "focused book", modifier = Modifier.fillMaxWidth()) { index ->
+            }, label = "focused book".ui(), modifier = Modifier.fillMaxWidth()) { index ->
                 val i = index.coerceIn(0, books.lastIndex)
                 val dressed = artVersion
                 if (dressed >= 0) BookDetails(library.place(books[i].id), library.info(books[i]), look(i), isRead = library.isRead(books[i].id), seriesDepth = seriesDepth)
@@ -286,7 +286,7 @@ internal fun SeriesSectionHeading(parts: List<SeriesPart>, previous: List<Series
     val common = if (previous == null) 0 else parts.zip(previous).takeWhile { (a, b) -> a.name == b.name }.size
     val first = if (common >= parts.size) max(0, parts.lastIndex) else common
     Column(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 6.dp)) {
-        if (parts.isEmpty()) Text("Standalone", style = MaterialTheme.typography.titleMedium,
+        if (parts.isEmpty()) Text("Standalone".ui(), style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.semantics { heading() })
         else parts.drop(first).forEachIndexed { offset, part ->
             Text(part.label(), style = if (first + offset == 0) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
@@ -300,7 +300,7 @@ internal fun SeriesSectionHeading(parts: List<SeriesPart>, previous: List<Series
 internal fun seriesLine(info: BookInfo, depth: Int): String {
     val names = info.seriesPath.map { it.name }
     if (names.isEmpty()) return ""
-    return (names + listOfNotNull(info.bookNumber?.let { "Book ${seriesNumber(it)}" })).joinToString(" · ")
+    return (names + listOfNotNull(info.bookNumber?.let { ui("Book @1", seriesNumber(it).decimalDisplay()) })).joinToString(" · ")
 }
 
 @Composable
@@ -324,7 +324,7 @@ private fun BookDetails(place: Place, info: BookInfo, look: SpineLook, isRead: B
             overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 2.dp))
         if (place.started || isRead) Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (place.started && !isRead) ProgressPill(place.fraction, look.color, Modifier.width(64.dp))
-            Text(if (isRead) "Read" else "${(place.fraction * 100).toInt()}%",
+            Text(if (isRead) "Read".ui() else "${(place.fraction * 100).toInt()}%",
                 style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
         }
     }
@@ -520,19 +520,19 @@ internal fun BookRow(book: Book, place: Place, info: BookInfo, showSeries: Boole
     val dark = colors.background.luminance() < .3f
     val look = remember(book.id, dark) { spineLook(book.id, dark) }
     val authors = shownAuthors(info.authors)
-    Row(modifier.fillMaxWidth().clickable(onClickLabel = actionLabel ?: "Read ${info.title}", onClick = onOpen)
+    Row(modifier.fillMaxWidth().clickable(onClickLabel = actionLabel ?: ui("Read @1", info.title), onClick = onOpen)
         .padding(vertical = 10.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (showCover) CoverThumb(book, info, Modifier.width(60.dp).height(90.dp))
         Column(Modifier.weight(1f).padding(start = if (showCover) 18.dp else 0.dp)) {
             if (showSeries && info.seriesPath.isNotEmpty()) Text(info.seriesLabel(), color = colors.primary,
                 style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 2.dp))
-            Text((info.bookNumber?.takeIf { !showSeries }?.let { "${seriesNumber(it)} · " } ?: "") + info.title,
+            Text((info.bookNumber?.takeIf { !showSeries }?.let { "${seriesNumber(it).decimalDisplay()} · " } ?: "") + info.title,
                 style = MaterialTheme.typography.titleLarge, maxLines = if (showCover) 2 else 3, overflow = TextOverflow.Ellipsis)
             if (authors.isNotEmpty()) Text(authors.joinToString(", "), color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 2.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (place.started || isRead) Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (place.started) ProgressPill(place.fraction, look.color, Modifier.width(56.dp))
-                Text(if (isRead) "Read" else "${(place.fraction * 100).toInt()}%",
+                Text(if (isRead) "Read".ui() else "${(place.fraction * 100).toInt()}%",
                     style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
             }
         }

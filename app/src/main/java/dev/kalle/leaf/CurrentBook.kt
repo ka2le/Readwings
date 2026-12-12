@@ -59,7 +59,7 @@ internal fun CurrentBookPanel(current: State<String?>, candidates: List<Book>, f
         }.padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp)) {
             AnimatedContent(book, contentKey = { it.id }, transitionSpec = {
                 fadeIn(tween(200, 40)) togetherWith fadeOut(tween(90))
-            }, label = "current book") { shown ->
+            }, label = "current book".ui()) { shown ->
                 val info = remember(shown.id, revision) { library.info(shown) }
                 val place = remember(shown.id, revision) { library.place(shown.id) }
                 val read = remember(shown.id, revision) { library.isRead(shown.id) }
@@ -67,7 +67,7 @@ internal fun CurrentBookPanel(current: State<String?>, candidates: List<Book>, f
                 val authors = shownAuthors(info.authors)
                 val series = seriesLine(info, 0)
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
-                    .clickable(onClickLabel = "Read ${info.title}") { onOpen(shown) }
+                    .clickable(onClickLabel = ui("Read @1", info.title)) { onOpen(shown) }
                     // Leave the top-right corner to the pen.
                     .padding(start = 2.dp, end = 44.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -84,7 +84,7 @@ internal fun CurrentBookPanel(current: State<String?>, candidates: List<Book>, f
                         // Progress gets the whole width now that it no longer shares a line.
                         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             ProgressPill(if (read) 1f else if (place.started) place.fraction else 0f, look.color, Modifier.weight(1f))
-                            Text(when { read -> "Read"; place.started -> "${(place.fraction * 100).toInt()}%"; else -> "Not started" },
+                            Text(when { read -> "Read".ui(); place.started -> "${(place.fraction * 100).toInt()}%"; else -> "Not started".ui() },
                                 style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
                                 modifier = Modifier.padding(start = 10.dp))
                         }
@@ -93,7 +93,7 @@ internal fun CurrentBookPanel(current: State<String?>, candidates: List<Book>, f
             }
             var open by remember { mutableStateOf(false) }
             Box(Modifier.align(Alignment.TopEnd)) {
-                IconAction("Edit ${library.info(book).title}", LeafIcons.Pen, { open = true }, tint = colors.onSurfaceVariant)
+                IconAction(ui("Edit @1", library.info(book).title), LeafIcons.Pen, { open = true }, tint = colors.onSurfaceVariant)
                 DropdownMenu(open, { open = false }, containerColor = colors.surfaceContainerLow, shape = RoundedCornerShape(4.dp)) {
                     menu(book).filter { it.isNotEmpty() }.forEachIndexed { index, group ->
                         if (index > 0) HorizontalDivider(color = colors.outlineVariant)

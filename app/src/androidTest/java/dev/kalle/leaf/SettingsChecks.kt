@@ -31,13 +31,13 @@ internal class SettingsChecks(private val runner: Instrumentation) {
     private fun find(label: String) = nodes().firstOrNull { it.text?.toString() == label || it.contentDescription?.toString() == label }
     private fun rect(label: String): Rect = Rect().also { (find(label) ?: error("Missing $label")).getBoundsInScreen(it) }
     private fun tap(label: String) {
-        if (label == "Books to get") {
-            repeat(6) {
-                if (find(label)?.isVisibleToUser != true) {
-                    nodes().firstOrNull { it.isScrollable && it.className == "android.widget.ScrollView" }
-                        ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
-                    settle()
-                }
+        if (label in listOf("Books to get", "Vibration", "Add book", "Night mode", "Audiobook", "Files & folders")) {
+            for (attempt in 1..6) {
+                if (find(label)?.isVisibleToUser == true) break
+                nodes().firstOrNull { it.isScrollable && it.className == "android.widget.ScrollView" }
+                    ?.performAction(if (label == "Night mode") AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                        else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                settle()
             }
         }
         val deadline = SystemClock.uptimeMillis() + 6000
@@ -79,7 +79,7 @@ internal class SettingsChecks(private val runner: Instrumentation) {
             if (brightnessOnly) {
                 // Material's native seek bar owns range/actions; the labelled modifier is its child.
                 fun brightnessSlider() = nodes().first { it.className == "android.widget.SeekBar" }
-                check("Brightness slider sits under Day/Night", rect("Screen brightness").top >= rect("Night").bottom &&
+                check("Brightness slider sits under Night mode", rect("Screen brightness").top >= rect("Night mode").bottom &&
                     rect("Screen brightness").bottom <= rect("Page turn").top)
                 val slider = brightnessSlider()
                 check("Brightness range stays between 1 and 100 percent", slider.rangeInfo?.let { it.min == .01f && it.max == 1f } == true)
@@ -102,9 +102,13 @@ internal class SettingsChecks(private val runner: Instrumentation) {
                 settle()
                 val changed = Library(runner.targetContext).style().brightness
                 check("Touch drag updates brightness without changing ink", changed in .7f.. .9f && Library(runner.targetContext).style().ink == style.ink)
-                tap("Night"); shot("brightness-night")
-                tap("Day"); shot("brightness-day")
-                check("Day/Night preserves brightness", Library(runner.targetContext).style().brightness == changed)
+                tap("Night mode")
+                check("Night mode switches the default theme without changing brightness",
+                    store.style().dark != style.dark && store.style().brightness == changed)
+                shot(if (style.dark) "brightness-day" else "brightness-night")
+                tap("Night mode")
+                check("Switching back restores the original theme", store.style().dark == style.dark && store.style().brightness == changed)
+                shot(if (style.dark) "brightness-night" else "brightness-day")
                 tap("Back to books")
                 check("Closing settings retains overview brightness", activity!!.window.attributes.screenBrightness == changed)
                 runner.runOnMainSync { activity?.finish() }; settle()
@@ -113,19 +117,39 @@ internal class SettingsChecks(private val runner: Instrumentation) {
                     activity!!.window.attributes.screenBrightness == changed)
                 return
             }
-            check("Checklist is first and initially collapsed", find("Books to get") != null && nodes().none { it.isEditable })
+            check("Reading starts open with other groups closed", find("Page turn") != null &&
+                find("Audiobook model folder") == null && find("Add a folder") == null && nodes().none { it.isEditable })
             check("Explanatory settings copy removed", nodes().none {
                 it.text?.contains("Each book also") == true || it.text?.contains("journey") == true || it.text?.contains("pot of tea") == true
             })
             shot("collapsed-night")
-            tap("Vibration off")
-            check("Vibration icon toggles and persists", Library(runner.targetContext).feel.haptics && find("Vibration on") != null)
+            fun switch(label: String): AccessibilityNodeInfo {
+                var node = find(label)
+                while (node != null && !node.isClickable) node = node.parent
+                return requireNotNull(node).also { require(it.isCheckable) { "$label has no switch state" } }
+            }
+            check("Night mode, fullscreen and vibration expose their saved states",
+                switch("Night mode").isChecked == style.dark && switch("Fullscreen reading").isChecked && !switch("Vibration").isChecked)
+            tap("Vibration")
+            check("Vibration row toggles and persists", Library(runner.targetContext).feel.haptics && switch("Vibration").isChecked)
+            require(switch("Fullscreen reading").performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            settle()
+            check("Accessible fullscreen toggle is independent of vibration", !store.feel.fullscreen && store.feel.haptics)
+            tap("Fullscreen reading")
             tap("Page turn"); tap("Instant")
             check("Instant turn has no duration slider", find("Turn duration") == null)
             tap("Page turn"); tap("Slide")
             check("Animated turns retain duration control", find("Turn duration") != null)
+            tap("Audiobook")
+            check("Opening Audiobook hides Reading without starting work", find("Page turn") == null &&
+                find("Audiobook model folder") != null && !AudioModels.get(runner.targetContext).state.value.busy)
+            tap("Files & folders")
+            check("Files replaces Audiobook", find("Add a folder") != null && find("Audiobook model folder") == null)
             tap("Books to get")
-            tap("Book title"); text("Piranesi")
+            check("Checklist replaces Files", find("Add a folder") == null && nodes().any { it.isEditable })
+            tap("Book title")
+            runner.sendStringSync("Piranesi"); settle()
+            check("Consecutive keystrokes preserve the whole title", store.booksToGet.single().text == "Piranesi")
             runner.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER); settle(); text("The Left Hand of Darkness")
             runner.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER); settle(); text("A Wizard of Earthsea")
             check("Consecutive Enter entry saves independent titles", Library(runner.targetContext).booksToGet.map { it.text } ==
@@ -157,7 +181,9 @@ internal class SettingsChecks(private val runner: Instrumentation) {
             check("Collapse preserves titles and checks", find("Earthsea") != null && Library(runner.targetContext).booksToGet.first().checked)
             tap("Add book"); runner.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER); settle()
             check("Empty Enter does not save a blank entry", Library(runner.targetContext).booksToGet.size == 3)
-            tap("Books to get"); tap("Day"); tap("Books to get")
+            tap("Books to get")
+            if (store.style().dark) tap("Night mode")
+            tap("Books to get")
             shot("expanded-day")
             runner.runOnMainSync { activity?.finish() }; settle()
             launch(); tap("Books to get")

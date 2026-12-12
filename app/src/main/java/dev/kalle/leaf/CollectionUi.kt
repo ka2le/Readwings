@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -51,9 +52,10 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
     problem: String?, onTheme: () -> Unit, onAdd: () -> Unit, onRefresh: () -> Unit,
     onRepair: () -> Unit, onOpen: (Book) -> Unit, onFind: () -> Unit, phoneStatus: String?, repairLabel: String,
     onSettings: () -> Unit, haptics: Haptics, showSettings: Boolean = false, onCloseSettings: () -> Unit = {},
-    settings: @Composable (@Composable ColumnScope.() -> Unit) -> Unit = {}) {
+    settings: CollectionSettings) {
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val clipboard = remember { context.getSystemService(ClipboardManager::class.java) }
     var query by remember { mutableStateOf(library.query) }
@@ -67,8 +69,9 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
     var navigationVersion by remember { mutableIntStateOf(0) }
     var shelfEditing by remember { mutableStateOf(false) }
     val compactShelfEditor = shelfEditing && WindowInsets.isImeVisible
-    var transfer by remember { mutableStateOf<String?>(null) }
-    var transferError by remember { mutableStateOf<String?>(null) }
+    var transfer by rememberSaveable { mutableStateOf<String?>(null) }
+    var export by rememberSaveable(stateSaver = MetadataExport.Saver) { mutableStateOf(MetadataExport()) }
+    var transferError by rememberSaveable { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(library.importDraft) }
     var preview by remember { mutableStateOf<CollectionImport?>(null) }
@@ -81,8 +84,8 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
         mode = nextMode; path = nextPath; library.browseMode = nextMode; library.browsePath = nextPath
     }
     BackHandler(path.isNotEmpty() && transfer == null) { navigate(mode, path.dropLast(1)) }
-    val view = remember(books, mode, path, query, revision) { collectionView(books, library::info, mode, path, query) }
-    val pathLabel = remember(books, mode, path, revision) {
+    val view = remember(books, mode, path, query, revision, AppLanguage.locale) { collectionView(books, library::info, mode, path, query) }
+    val pathLabel = remember(books, mode, path, revision, AppLanguage.locale) {
         path.mapIndexed { index, name ->
             if (mode != BrowseMode.SERIES) name else books.asSequence().map(library::info)
                 .filter { info -> info.seriesPath.take(index + 1).map { it.name } == path.take(index + 1) }
@@ -91,14 +94,23 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
     }
     val saveJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) scope.launch {
+            working = true
             try {
-                val raw = library.exportCollection()
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(raw) }
-                        ?: error("The selected file could not be written.")
+                val result = withContext(Dispatchers.IO) {
+                    val filename = runCatching {
+                        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                            null, null, null)?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                    }.getOrNull()
+                    export.write(filename, library::exportCollection) { context.contentResolver.openOutputStream(uri, "wt") }
                 }
-                transfer = null; snackbar.showSnackbar("Collection JSON exported")
-            } catch (e: Exception) { transferError = e.message ?: "Could not write collection JSON." }
+                export = result
+                transferError = null
+                if (result.error == null) {
+                    transfer = null
+                    scope.launch { snackbar.showSnackbar("Collection JSON exported".ui()) }
+                }
+            }
+            finally { working = false }
         }
     }
     val openJson = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -147,13 +159,14 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
             if (!compactShelfEditor) Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.Bottom) {
                     if (books.isNotEmpty()) BrowseMode.entries.filter { it != BrowseMode.GENRES }.forEach { option ->
+                        val tabInset = if (AppLanguage.locale.language == "sv") 4.dp else 8.dp
                         val chosen = !browserContext && option == mode && path.isEmpty()
                         val inside = !browserContext && option == mode && path.isNotEmpty()
                         Column(Modifier.width(IntrinsicSize.Max).clip(RoundedCornerShape(4.dp))
                             .clickable { if (browserContext || option != mode || path.isNotEmpty()) { haptics.play(androidView, Haptics.Kind.TOGGLE); navigate(option, emptyList()) } }
                             .semantics { selected = !browserContext && option == mode; role = Role.Tab }
-                            .padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 6.dp)) {
-                            Text(option.label, style = MaterialTheme.typography.titleMedium, maxLines = 1,
+                            .padding(start = tabInset, end = tabInset, top = 12.dp, bottom = 6.dp)) {
+                            Text(option.label.ui(), style = MaterialTheme.typography.titleMedium, maxLines = 1,
                                 color = if (chosen || inside) colors.onSurface else colors.onSurfaceVariant)
                             // The chosen place is underlined with a single brush stroke, like the birds in the icon.
                             Canvas(Modifier.fillMaxWidth().padding(top = 3.dp).height(5.dp)) {
@@ -164,54 +177,54 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
                         }
                     }
                 }
-                if (books.isNotEmpty()) IconAction("Search books", LeafIcons.Search, { showSearch = true; requestFocus++ })
-                IconAction("Settings", LeafIcons.Cog, onSettings)
+                if (books.isNotEmpty()) IconAction("Search books".ui(), LeafIcons.Search, { showSearch = true; requestFocus++ })
+                IconAction("Settings".ui(), LeafIcons.Cog, { focus.clearFocus(); keyboard?.hide(); onSettings() })
             }
             if (books.isNotEmpty() && path.isNotEmpty() && !browserContext && !compactShelfEditor) Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconAction("Back to ${path.dropLast(1).lastOrNull() ?: mode.label}", LeafIcons.Back, { navigate(mode, path.dropLast(1)) })
+                IconAction(ui("Back to @1", path.dropLast(1).lastOrNull() ?: mode.label.ui()), LeafIcons.Back, { navigate(mode, path.dropLast(1)) })
                 Text(pathLabel, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f))
             }
             if (showSearch && !compactShelfEditor) OutlinedTextField(query, { query = it; library.query = it },
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).focusRequester(searchFocus), singleLine = true,
                 leadingIcon = { Icon(LeafIcons.Search, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant) },
-                placeholder = { Text("Title, author, genre or series") }, trailingIcon = {
+                placeholder = { Text("Title, author, genre or series".ui()) }, trailingIcon = {
                     TextButton(onClick = {
                         if (query.isEmpty()) showSearch = false else { query = ""; library.query = ""; searchFocus.requestFocus() }
-                    }) { Text(if (query.isEmpty()) "Close" else "Clear") }
+                    }) { Text(if (query.isEmpty()) "Close".ui() else "Clear".ui()) }
                 }, shape = RoundedCornerShape(4.dp), colors = OutlinedTextFieldDefaults.colors(
                     unfocusedContainerColor = colors.surfaceContainerLow, focusedContainerColor = colors.surfaceContainerLow,
                     unfocusedBorderColor = colors.outlineVariant))
             if (problem != null) Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(18.dp))
                 .background(colors.secondaryContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Text(problem, color = colors.onSecondaryContainer, style = MaterialTheme.typography.bodyMedium)
+                Text(problem.messageText(), color = colors.onSecondaryContainer, style = MaterialTheme.typography.bodyMedium)
                 TextButton(onClick = onRepair, enabled = !busy, contentPadding = PaddingValues(0.dp)) { Text(repairLabel) }
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(50)),
                 trackColor = colors.surfaceContainerHighest)
-            if (phoneStatus != null) Text(phoneStatus, color = colors.onSurfaceVariant,
+            if (phoneStatus != null) Text(phoneStatus.messageText(), color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
             moveTarget?.let { target ->
                 val sources = library.books.filter { it.id !in library.shelves.layout.removed }
                 val name = runCatching { android.provider.DocumentsContract.getTreeDocumentId(target) }.getOrDefault(target.toString())
                 Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                    Text("Gather into $name", style = MaterialTheme.typography.titleMedium)
-                    Text("Folder shelves → author or title → series/subseries. Readwing will read the verified files here, then remove their originals.",
+                    Text(ui("Gather into @1", name), style = MaterialTheme.typography.titleMedium)
+                    Text("Folder shelves → author or title → series/subseries. Readwing will read the verified files here, then remove their originals.".ui(),
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     Row {
-                        TextButton(onClick = { performMove(target) }, enabled = sources.isNotEmpty()) { Text("Move ${sources.size} books") }
-                        TextButton(onClick = { moveTarget = null }) { Text("Cancel") }
+                        TextButton(onClick = { performMove(target) }, enabled = sources.isNotEmpty()) { Text(if (sources.size == 1) "Move 1 book".ui() else ui("Move @1 books", sources.size)) }
+                        TextButton(onClick = { moveTarget = null }) { Text("Cancel".ui()) }
                     }
                 }
             }
-            if (copyStatus != null) Text(copyStatus!!, color = colors.onSurfaceVariant,
+            if (copyStatus != null) Text(copyStatus!!.messageText(), color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
             if (books.isEmpty()) {
                 Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     EmptyShelf()
-                    Text("No books yet", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 24.dp))
-                    TextButton(onClick = onFind, enabled = !busy) { Text("Find EPUBs on this phone") }
-                    TextButton(onClick = onAdd, enabled = !busy) { Text("Add a folder") }
+                    Text("No books yet".ui(), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 24.dp))
+                    TextButton(onClick = onFind, enabled = !busy) { Text("Find EPUBs on this phone".ui()) }
+                    TextButton(onClick = onAdd, enabled = !busy) { Text("Add a folder".ui()) }
                 }
             } else CollectionBrowser(library.books, library, mode, path, query, shelfView, revision, haptics, { if (!copying) onOpen(it) },
                 ::navigate, Modifier.weight(1f), onContextChange = { browserContext = it }, navigationVersion = navigationVersion, onEditingChange = { shelfEditing = it },
@@ -225,37 +238,31 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
         // Settings opens over the library, which stays as it was underneath: the collection's own
         // actions live here, next to appearance and reading feel.
         if (showSettings) Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
-            settings {
-                fun request(kind: String) { onCloseSettings(); requestCount++; browserRequest = kind to requestCount }
-                if (books.isNotEmpty()) {
-                    SectionLabel("Collection", Modifier.padding(top = 28.dp))
-                    SettingsRow("Favourites") { request("favourites") }
-                    SettingsRow("Possible duplicates") { request("copies") }
-                    SettingsRow("New shelf") { request("new-shelf") }
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
-                        shelfView = !shelfView; library.shelfView = shelfView; haptics.play(androidView, Haptics.Kind.TOGGLE)
-                    }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Books on shelves", style = MaterialTheme.typography.titleMedium)
-                        }
-                        Switch(shelfView, { shelfView = it; library.shelfView = it; haptics.play(androidView, Haptics.Kind.TOGGLE) },
-                            modifier = Modifier.padding(start = 12.dp))
+            val collection: (@Composable () -> Unit)? = if (books.isEmpty()) null else {
+                {
+                    fun request(kind: String) { onCloseSettings(); requestCount++; browserRequest = kind to requestCount }
+                    SettingsSwitch("Books on shelves".ui(), shelfView) {
+                        shelfView = it; library.shelfView = it; haptics.play(androidView, Haptics.Kind.TOGGLE)
                     }
+                    SettingsRow("Favourites".ui()) { request("favourites") }
+                    SettingsRow("Possible duplicates".ui()) { request("copies") }
+                    SettingsRow("New shelf".ui()) { request("new-shelf") }
                 }
-                SectionLabel("Library", Modifier.padding(top = 28.dp))
-                SettingsRow(if (busy) "Finding books…" else "Find EPUBs on this phone", enabled = !busy) { onCloseSettings(); onFind() }
-                SettingsRow("Add a folder", enabled = !busy) { onCloseSettings(); onAdd() }
-                if (library.roots.isNotEmpty()) SettingsRow("Refresh folders", enabled = !busy) { onCloseSettings(); onRefresh() }
+            }
+            settings(collection) {
+                SettingsRow(if (busy) "Finding books…".ui() else "Find EPUBs on this phone".ui(), enabled = !busy) { onCloseSettings(); onFind() }
+                SettingsRow("Add a folder".ui(), enabled = !busy) { onCloseSettings(); onAdd() }
+                if (library.roots.isNotEmpty()) SettingsRow("Refresh folders".ui(), enabled = !busy, navigates = false) { onCloseSettings(); onRefresh() }
                 if (books.isNotEmpty()) {
-                    SettingsRow("Gather books into one folder", enabled = !copying && !busy) {
+                    SettingsRow("Gather books into one folder".ui(), enabled = !copying && !busy) {
                         onCloseSettings(); copyFolder.launch(null) }
-                    SettingsRow("Export collection") {
-                        onCloseSettings(); transfer = "export"; transferError = null }
-                    SettingsRow("Import organization") {
+                    SettingsRow("Export collection".ui()) {
+                        onCloseSettings(); transfer = "export"; export = MetadataExport(); transferError = null }
+                    SettingsRow("Import organization".ui()) {
                         onCloseSettings(); snackbar.currentSnackbarData?.dismiss(); transfer = "import"; transferError = null; preview = null }
                 }
-                if (library.canUndoOrganization) SettingsRow("Undo last organization import") {
-                    onCloseSettings(); scope.launch { library.undoCollectionImport(); revision++; snackbar.showSnackbar("Previous organization restored") } }
+                if (library.canUndoOrganization) SettingsRow("Undo last organization import".ui(), navigates = false) {
+                    onCloseSettings(); scope.launch { library.undoCollectionImport(); revision++; snackbar.showSnackbar("Previous organization restored".ui()) } }
             }
         }
     }
@@ -263,36 +270,37 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
-            Text(if (transfer == "export") "Export collection" else "Import organization", fontSize = 24.sp, fontWeight = FontWeight.Medium)
+            Text(if (transfer == "export") "Export collection".ui() else "Import organization".ui(), fontSize = 24.sp, fontWeight = FontWeight.Medium)
             if (transfer == "export") {
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                    Text("Give this metadata JSON to an LLM, then import its organized JSON.", Modifier.padding(vertical = 16.dp))
+                    Text("Give this metadata JSON to an LLM, then import its organized JSON.".ui(), Modifier.padding(vertical = 16.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(onClick = {
+                        Button(enabled = !working, onClick = {
                             val raw = library.exportCollection()
-                            if (raw.length > 400_000) transferError = "This collection is too large for the clipboard. Save a JSON file instead."
-                            else { clipboard.setPrimaryClip(ClipData.newPlainText("Readwing collection", raw)); transfer = null
-                                scope.launch { snackbar.showSnackbar("Collection JSON copied") } }
-                        }) { Text("Copy JSON") }
-                        OutlinedButton(onClick = { saveJson.launch("readwing-collection.json") },
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) { Text("Save JSON") }
+                            if (raw.length > 400_000) transferError = "This collection is too large for the clipboard. Save a JSON file instead.".ui()
+                            else { clipboard.setPrimaryClip(ClipData.newPlainText("Readwing collection".ui(), raw)); transfer = null
+                                scope.launch { snackbar.showSnackbar("Collection JSON copied".ui()) } }
+                        }) { Text("Copy JSON".ui()) }
+                        OutlinedButton(onClick = { saveJson.launch(export.filename) }, enabled = !working,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) { Text(if (export.error != null) "Choose file again".ui() else "Save JSON".ui()) }
                     }
+                    export.error?.let { Text("${export.filename} — ${it.messageText()}", color = colors.error) }
                 }
             } else if (preview == null) {
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                     FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(onClick = {
                             val pasted = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                            if (pasted.isBlank()) transferError = "The clipboard has no JSON text."
+                            if (pasted.isBlank()) transferError = "The clipboard has no JSON text.".ui()
                             else if (pasted.length > 4_000_000) transferError = "Collection JSON exceeds 4 MB."
                             else { draft = pasted; library.importDraft = draft; preview = null; transferError = null }
-                        }, enabled = !working) { Text("Paste JSON") }
-                        TextButton(onClick = { openJson.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, enabled = !working) { Text("Open JSON") }
+                        }, enabled = !working) { Text("Paste JSON".ui()) }
+                        TextButton(onClick = { openJson.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, enabled = !working) { Text("Open JSON".ui()) }
                     }
                     OutlinedTextField(draft, { value ->
                         if (value.length <= 4_000_000) { draft = value; library.importDraft = value; preview = null; transferError = null }
                         else transferError = "Collection JSON exceeds 4 MB."
-                    }, label = { Text("Organized collection JSON") }, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6,
+                    }, label = { Text("Organized collection JSON".ui()) }, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6,
                         shape = RoundedCornerShape(16.dp), enabled = !working)
                 }
                 Button(onClick = {
@@ -302,16 +310,16 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
                             preview = withContext(Dispatchers.Default) { library.previewCollection(draft) }
                             transferError = null; keyboard?.hide()
                         }
-                        catch (e: Exception) { transferError = e.message ?: "Could not read this collection JSON." }
+                        catch (e: Exception) { transferError = e.message ?: "Could not read this collection JSON.".ui() }
                         finally { working = false }
                     }
-                }, enabled = draft.isNotBlank() && !working, modifier = Modifier.padding(top = 12.dp)) { Text(if (working) "Reading JSON…" else "Review changes") }
+                }, enabled = draft.isNotBlank() && !working, modifier = Modifier.padding(top = 12.dp)) { Text(if (working) "Reading JSON…".ui() else "Review changes".ui()) }
             } else {
                 preview?.let { parsed ->
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (parsed.changed == 0) "Organization already matches your books." else
-                            "${parsed.changed} ${if (parsed.changed == 1) "book changes" else "books change"}", Modifier.weight(1f))
-                        TextButton(onClick = { preview = null; transferError = null }, enabled = !working) { Text("Edit JSON") }
+                        Text(if (parsed.changed == 0) "Organization already matches your books.".ui() else
+                            "${parsed.changed} ${if (parsed.changed == 1) "book changes".ui() else "books change".ui()}", Modifier.weight(1f))
+                        TextButton(onClick = { preview = null; transferError = null }, enabled = !working) { Text("Edit JSON".ui()) }
                     }
                     LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                         items(books.filter { parsed.values[it.id]?.let { next -> next != library.info(it) } == true }, key = { it.id }) { book ->
@@ -321,10 +329,10 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
                                 Text(previous.title, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                                 Text(listOf(book.sourceFolder, book.filename).filter { it.isNotBlank() }.joinToString("/"),
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                OrganizationChange("Title", previous.title, next.title)
-                                OrganizationChange("Authors", previous.authors.joinToString(", "), next.authors.joinToString(", "))
-                                OrganizationChange("Genres", previous.genres.joinToString(" · "), next.genres.joinToString(" · "))
-                                OrganizationChange("Series", previous.seriesLabel(), next.seriesLabel())
+                                OrganizationChange("Title".ui(), previous.title, next.title)
+                                OrganizationChange("Authors".ui(), previous.authors.joinToString(", "), next.authors.joinToString(", "))
+                                OrganizationChange("Genres".ui(), previous.genres.joinToString(" · "), next.genres.joinToString(" · "))
+                                OrganizationChange("Series".ui(), previous.seriesLabel(), next.seriesLabel())
                             }
                         }
                     }
@@ -336,17 +344,17 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
                                 revision++; library.importDraft = ""; draft = ""; transfer = null
                                 // The transaction is finished; snackbar recovery must not block the next import.
                                 scope.launch {
-                                    if (snackbar.showSnackbar("Organized $count ${if (count == 1) "book" else "books"}", "Undo", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) {
+                                    if (snackbar.showSnackbar(ui("Organized @1 @2", count, if (count == 1) "book".ui() else "books".ui()), "Undo".ui(), duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) {
                                         library.undoCollectionImport(); revision++
                                     }
                                 }
-                            } catch (e: Exception) { transferError = e.message ?: "Could not import organization." }
+                            } catch (e: Exception) { transferError = e.message ?: "Could not import organization.".ui() }
                             finally { working = false }
                         }
-                    }, enabled = parsed.changed > 0 && !working, modifier = Modifier.padding(top = 8.dp)) { Text(if (working) "Importing…" else "Apply organization") }
+                    }, enabled = parsed.changed > 0 && !working, modifier = Modifier.padding(top = 8.dp)) { Text(if (working) "Importing…".ui() else "Apply organization".ui()) }
                 }
             }
-            transferError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 12.dp)) }
+            transferError?.let { Text(it.messageText(), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 12.dp)) }
         }
     }
 }
@@ -356,6 +364,6 @@ private fun OrganizationChange(label: String, previous: String, next: String) {
     if (previous == next) return
     Column(Modifier.padding(top = 8.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("${previous.ifBlank { "None" }} → ${next.ifBlank { "None" }}", style = MaterialTheme.typography.bodyMedium)
+        Text("${previous.ifBlank { "None".ui() }} → ${next.ifBlank { "None".ui() }}", style = MaterialTheme.typography.bodyMedium)
     }
 }

@@ -8,6 +8,8 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.*
 import kotlinx.coroutines.*
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 
 /** Media controls and a CPU wake lock keep local synthesis and playback alive with the screen off. */
@@ -19,9 +21,9 @@ class AudiobookService: Service() {
     private var observer: Job?=null
     override fun onCreate() {
         super.onCreate()
+        AppLanguage.load(this)
         audiobook=Audiobook.get(this)
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL,"Audiobook playback",NotificationManager.IMPORTANCE_LOW))
+        updateChannel(this, create = true)
         wake=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Readwing:Audiobook").apply { setReferenceCounted(false) }
         session=MediaSession(this,"Readwing audiobook").apply {
             setSessionActivity(openBook())
@@ -49,7 +51,7 @@ class AudiobookService: Service() {
             else -> audiobook.beginForeground()
         }
         if(observer==null) observer=scope.launch {
-            audiobook.controls.collectLatest { state ->
+            audiobook.controls.combine(snapshotFlow { AppLanguage.locale }) { state, _ -> state }.collectLatest { state ->
                 if(!state.active) {
                     if(wake.isHeld) wake.release()
                     // Let an immediate replacement session reuse this service without a teardown race.
@@ -79,13 +81,13 @@ class AudiobookService: Service() {
     private fun action(name: String)=PendingIntent.getService(this,name.hashCode(),Intent(this,AudiobookService::class.java).setAction(name),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     private fun notification(state: AudiobookState): Notification=Notification.Builder(this,CHANNEL)
-        .setSmallIcon(R.drawable.ic_audio).setContentTitle(state.title.ifBlank { "Audiobook" }).setContentText(state.message)
+        .setSmallIcon(R.drawable.ic_audio).setContentTitle(state.title.ifBlank { "Audiobook".ui() }).setContentText(state.message?.messageText())
         .setContentIntent(openBook()).setOnlyAlertOnce(true).setOngoing(!state.paused).setVisibility(Notification.VISIBILITY_PUBLIC)
-        .addAction(Notification.Action.Builder(android.R.drawable.ic_media_rew,"Back about 30 seconds",action("back")).build())
+        .addAction(Notification.Action.Builder(android.R.drawable.ic_media_rew,"Back about 30 seconds".ui(),action("back")).build())
         .addAction(Notification.Action.Builder(if(state.paused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause,
-            if(state.paused) "Play" else "Pause",action(if(state.paused) "play" else "pause")).build())
-        .addAction(Notification.Action.Builder(android.R.drawable.ic_media_ff,"Forward about 30 seconds",action("forward")).build())
-        .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"Stop",action("stop")).build())
+            if(state.paused) "Play".ui() else "Pause".ui(),action(if(state.paused) "play" else "pause")).build())
+        .addAction(Notification.Action.Builder(android.R.drawable.ic_media_ff,"Forward about 30 seconds".ui(),action("forward")).build())
+        .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"Stop".ui(),action("stop")).build())
         .setDeleteIntent(action("stop"))
         .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0,1,2)).build()
     override fun onDestroy() {
@@ -94,5 +96,15 @@ class AudiobookService: Service() {
         super.onDestroy()
     }
     override fun onBind(intent: Intent?)=null
-    companion object { private const val CHANNEL="audiobook"; private const val ID=31 }
+    companion object {
+        private const val CHANNEL = "audiobook"
+        private const val ID = 31
+
+        internal fun updateChannel(context: android.content.Context, create: Boolean) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (create || manager.getNotificationChannel(CHANNEL) != null) {
+                manager.createNotificationChannel(NotificationChannel(CHANNEL, "Audiobook playback".ui(), NotificationManager.IMPORTANCE_LOW))
+            }
+        }
+    }
 }

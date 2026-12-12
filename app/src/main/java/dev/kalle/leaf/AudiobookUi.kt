@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -60,7 +61,7 @@ import kotlin.math.sin
 
 /** Shared verbatim by the overview Settings and the wheel's Settings popup. */
 @Composable
-internal fun AudiobookSettings(models: AudioModels,divider: Boolean=true) {
+internal fun AudiobookSettings(models: AudioModels,divider: Boolean=true, expanded: Boolean=true) {
     val state by models.state.collectAsState()
     val context=LocalContext.current
     val folder=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(models::chooseFolder) }
@@ -68,22 +69,27 @@ internal fun AudiobookSettings(models: AudioModels,divider: Boolean=true) {
     var downloadsOpen by remember { mutableStateOf(false) }
     var linkError by remember { mutableStateOf<String?>(null) }
     val chooseFolder={ folder.launch(state.folder?.let(Uri::parse) ?: Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload")) }
+    if(!expanded) {
+        // Keep the launcher and ongoing operation available even under the folded header.
+        AudiobookStatus(state, models::cancel, chooseFolder, linkError)
+        return
+    }
     if(divider) {
         HorizontalDivider(Modifier.padding(top=20.dp,bottom=20.dp))
-        SectionLabel("Audiobook")
+        SectionLabel("Audiobook".ui())
     }
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).heightIn(min=52.dp).clip(RoundedCornerShape(12.dp))
+        Row(Modifier.weight(1f).heightIn(min=48.dp).clip(RoundedCornerShape(12.dp))
             .clickable(enabled=!state.busy,role=Role.Button,onClick=chooseFolder)
-            .semantics { contentDescription="Audiobook model folder"; stateDescription=state.folderName },
+            .semantics { contentDescription="Audiobook model folder".ui(); stateDescription=state.displayFolder },
             verticalAlignment=Alignment.CenterVertically) {
-            Text(state.folderName,Modifier.weight(1f).padding(vertical=10.dp),style=MaterialTheme.typography.titleMedium)
-            Icon(LeafIcons.Expand,null,Modifier.padding(start=8.dp).size(18.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(state.displayFolder,Modifier.weight(1f).padding(vertical=10.dp),style=MaterialTheme.typography.titleMedium)
+            Icon(LeafIcons.Back,null,Modifier.padding(start=8.dp).size(20.dp).rotate(180f),tint=MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if(state.folder!=null) IconAction("Scan audiobook model folder",LeafIcons.Refresh,models::refresh,enabled=!state.busy)
+        if(state.folder!=null) IconAction("Scan audiobook model folder".ui(),LeafIcons.Refresh,models::refresh,enabled=!state.busy)
     }
     if(state.models.isEmpty() && state.folder!=null && !state.busy && state.error==null) Text(
-        state.status.ifBlank { "No compatible ZONOS3 bundles found. Add a bundle here or download one below." },
+        state.status.messageText().ifBlank { "No compatible ZONOS3 bundles found. Add a bundle here or download one below.".ui() },
         style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     Column(Modifier.selectableGroup()) {
         state.models.forEach { model ->
@@ -101,69 +107,74 @@ internal fun AudiobookSettings(models: AudioModels,divider: Boolean=true) {
     }
     val model=state.model
     if(model!=null) {
-        if(model.voices.isEmpty()) Text("No voices found. Add matching .embedding.npy voices beside this bundle, then scan again.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+        if(model.voices.isEmpty()) Text("No voices found. Add matching .embedding.npy voices beside this bundle, then scan again.".ui(),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
         else Box {
             val canChooseVoice=model.voices.size>1 || state.chosenVoice==null
-            Row(Modifier.fillMaxWidth().heightIn(min=52.dp)
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
                 .then(if(canChooseVoice) Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled=!state.busy,role=Role.Button) { voicesOpen=true } else Modifier)
-                .semantics { contentDescription="Audiobook voice"; stateDescription=state.chosenVoice?.name.orEmpty() },verticalAlignment=Alignment.CenterVertically) {
-                Text("Voice",Modifier.padding(end=12.dp),style=MaterialTheme.typography.titleMedium)
-                Text(state.chosenVoice?.name ?: "Choose voice",Modifier.weight(1f).padding(vertical=10.dp),
+                .semantics { contentDescription="Audiobook voice".ui(); stateDescription=state.chosenVoice?.displayName.orEmpty() },verticalAlignment=Alignment.CenterVertically) {
+                Text("Voice".ui(),Modifier.padding(end=12.dp),style=MaterialTheme.typography.titleMedium)
+                Text(state.chosenVoice?.displayName ?: "Choose voice".ui(),Modifier.weight(1f).padding(vertical=10.dp),
                     style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                if(canChooseVoice) Icon(LeafIcons.Expand,null,Modifier.padding(start=8.dp).size(18.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
+                if(canChooseVoice) Icon(LeafIcons.Expand,null,Modifier.padding(start=8.dp).size(20.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             DropdownMenu(voicesOpen && canChooseVoice,{ voicesOpen=false },modifier=Modifier.heightIn(max=360.dp)) {
-                model.voices.forEach { voice -> DropdownMenuItem(text={ Text(voice.name) },onClick={ models.voice(voice); voicesOpen=false },
+                model.voices.forEach { voice -> DropdownMenuItem(text={ Text(voice.displayName) },onClick={ models.voice(voice); voicesOpen=false },
                     modifier=Modifier.semantics { selected=voice.uri==state.voice; role=Role.RadioButton }) }
             }
         }
     }
     Row(Modifier.padding(top=8.dp),verticalAlignment=Alignment.CenterVertically) {
-        Text("Playback speed",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
-        Text(String.format(Locale.ROOT,"%.1f×",state.speed),color=MaterialTheme.colorScheme.primary)
+        Text("Playback speed".ui(),Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+        Text(String.format(AppLanguage.locale,"%.1f×",state.speed),color=MaterialTheme.colorScheme.primary)
     }
     Slider(state.speed,models::speed,valueRange=.5f..2f,steps=14,modifier=Modifier.semantics {
-        contentDescription="Audiobook playback speed"; stateDescription=String.format(Locale.ROOT,"%.1f times",state.speed)
+        contentDescription="Audiobook playback speed".ui(); stateDescription=String.format(AppLanguage.locale,"%.1f times".ui(),state.speed)
     })
-    if(state.busy) {
-        state.progress?.let { LinearProgressIndicator(progress={ it },modifier=Modifier.fillMaxWidth()) }
-            ?: LinearProgressIndicator(Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Text(state.status,Modifier.weight(1f).padding(vertical=8.dp),style=MaterialTheme.typography.bodySmall)
-            state.progress?.let { Text("${(it*100).roundToInt()}%",style=MaterialTheme.typography.labelMedium,
-                color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp)) }
-            TextButton(models::cancel) { Text("Cancel") }
-        }
-    }
-    (linkError ?: state.error)?.let { Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=8.dp)) }
-    if(state.error!=null && state.problem==NarrationComponent.MODEL_ACCESS)
-        TextButton(onClick=chooseFolder,enabled=!state.busy) { Text("Restore model folder access") }
-    if(!state.busy && state.error==null && linkError==null && state.status.isNotBlank() && state.status!="ZONOS3-Mini is ready" && state.models.isNotEmpty())
-        Text(state.status,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-    if(state.models.isNotEmpty()) TextButton({ downloadsOpen=!downloadsOpen },enabled=!state.busy) { Text(if(downloadsOpen) "Hide downloads" else "Get models") }
+    AudiobookStatus(state, models::cancel, chooseFolder, linkError)
+    if(state.models.isNotEmpty()) TextButton({ downloadsOpen=!downloadsOpen },enabled=!state.busy) { Text(if(downloadsOpen) "Hide downloads".ui() else "Get models".ui()) }
     if(state.models.isEmpty() || downloadsOpen) {
         val downloaded=state.models.any { it.name=="backbone-ptq.gguf" }
         Column(Modifier.padding(top=8.dp)) {
             Text("ZONOS3-Mini",style=MaterialTheme.typography.titleMedium)
-            Text("1.12 GB · 27 voices",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("1.12 GB · 27 voices".ui(),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                TextButton(models::download,enabled=state.folder!=null && !state.busy && !downloaded) { Text(if(downloaded) "Downloaded" else "Download") }
+                TextButton(models::download,enabled=state.folder!=null && !state.busy && !downloaded) { Text(if(downloaded) "Downloaded".ui() else "Download".ui()) }
                 TextButton({ runCatching { context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://huggingface.co/Zyphra/ZONOS3-Mini"))) }
-                    .onFailure { linkError="No browser available to open the model source." } }) { Text("Source") }
+                    .onFailure { linkError="No browser available to open the model source.".ui() } }) { Text("Source".ui()) }
             }
-            if(state.folder==null) Text("Choose a model folder to download.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if(state.folder==null) Text("Choose a model folder to download.".ui(),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 @Composable
+private fun AudiobookStatus(state: AudioModelState, cancel: () -> Unit, chooseFolder: () -> Unit, linkError: String?) {
+    if(state.busy) {
+        state.progress?.let { LinearProgressIndicator(progress={ it },modifier=Modifier.fillMaxWidth()) }
+            ?: LinearProgressIndicator(Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Text(state.status.messageText(),Modifier.weight(1f).padding(vertical=8.dp),style=MaterialTheme.typography.bodySmall)
+            state.progress?.let { Text("${(it*100).roundToInt()}%",style=MaterialTheme.typography.labelMedium,
+                color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp)) }
+            TextButton(cancel) { Text("Cancel".ui()) }
+        }
+    }
+    (linkError ?: state.error)?.let { Text(it.messageText(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=8.dp)) }
+    if(state.error!=null && state.problem==NarrationComponent.MODEL_ACCESS)
+        TextButton(onClick=chooseFolder,enabled=!state.busy) { Text("Restore model folder access".ui()) }
+    if(!state.busy && state.error==null && linkError==null && state.status.isNotBlank() && state.status!="ZONOS3-Mini is ready" && state.models.isNotEmpty())
+        Text(state.status.messageText(),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
 internal fun ReaderFontSettings(style: ReadingStyle,change: (ReadingStyle)->Unit) {
     Row(verticalAlignment=Alignment.CenterVertically) {
-        Text("Text size",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+        Text("Text size".ui(),Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
         Text("${style.textSp.roundToInt()} sp",color=MaterialTheme.colorScheme.primary)
     }
-    Slider(style.textSp,{ change(style.copy(textSp=it)) },valueRange=12f..48f,modifier=Modifier.semantics { contentDescription="Text size" })
-    val fonts=listOf("book" to "Book font","default" to "Reader default","literata" to "Literata","garamond" to "EB Garamond")
+    Slider(style.textSp,{ change(style.copy(textSp=it)) },valueRange=12f..48f,modifier=Modifier.semantics { contentDescription="Text size".ui() })
+    val fonts=listOf("book" to "Book font".ui(),"default" to "Reader default".ui(),"literata" to "Literata","garamond" to "EB Garamond")
     Column(Modifier.selectableGroup()) { fonts.forEach { (id,label) ->
         val chosen=style.fontChoice==id
         val family=when(id) { "literata" -> FontFamily(Font(R.font.literata)); "garamond" -> FontFamily(Font(R.font.garamond)); "book" -> FontFamily.Serif; else -> FontFamily.SansSerif }
@@ -215,11 +226,11 @@ internal fun AudiobookPlayer(state: AudiobookState,pause: ()->Unit,resume: ()->U
                 }
                 if(settings!=null) Box(Modifier.align(Alignment.TopEnd)) { PlayerSettingsButton(settings) }
             } else Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(start=12.dp,end=48.dp),verticalAlignment=Alignment.CenterVertically) {
-                if(state.error==null && state.message!=null) Text(state.message!!,Modifier.weight(1f).heightIn(max=80.dp)
+                if(state.error==null && state.message!=null) Text(state.message!!.messageText(),Modifier.weight(1f).heightIn(max=80.dp)
                     .verticalScroll(rememberScrollState()).semantics { liveRegion=LiveRegionMode.Polite },
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 else Spacer(Modifier.weight(1f))
-                if(settings!=null) IconAction("Audiobook settings",LeafIcons.Cog,settings)
+                if(settings!=null) IconAction("Audiobook settings".ui(),LeafIcons.Cog,settings)
             }
         }
         Box(Modifier.align(Alignment.BottomEnd)) { AudiobookPowerButton(state,stop,haptics=haptics) }
@@ -230,7 +241,7 @@ internal fun AudiobookPlayer(state: AudiobookState,pause: ()->Unit,resume: ()->U
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlayerSettingsButton(settings: ()->Unit) {
-    val label="Audiobook settings"
+    val label="Audiobook settings".ui()
     TooltipBox(positionProvider=TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip={ PlainTooltip { Text(label) } },state=rememberTooltipState()) {
         Box(Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)).clickable(role=Role.Button,onClick=settings)
@@ -257,7 +268,7 @@ internal fun AudiobookPowerButton(state: AudiobookState,stop: ()->Unit,modifier:
     val dark=MaterialTheme.colorScheme.background.luminance()<.3f
     val wood=remember(dark) { woodFor(dark) }
     val view=LocalView.current
-    val label=if(state.active) "Stop audiobook" else "Dismiss audiobook message"
+    val label=if(state.active) "Stop audiobook".ui() else "Dismiss audiobook message".ui()
     val face=keyFace(dark)
     val glyph=if(state.active && !state.paused) radioGold(dark) else MaterialTheme.colorScheme.onSurfaceVariant
     TooltipBox(positionProvider=TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
@@ -302,10 +313,10 @@ private fun RadioLamp(on: Boolean,warming: Boolean,dark: Boolean,modifier: Modif
             infiniteRepeatable(keyframes { durationMillis=1000; 1f at 0; 1f at 350; .08f at 500; .08f at 850; 1f at 1000 }),label="blink")
         level
     } else 1f
-    val label=when { warming -> "Preparing narration"; on -> "Reading aloud"; else -> "Paused" }
+    val label=when { warming -> "Preparing narration".ui(); on -> "Reading aloud".ui(); else -> "Paused".ui() }
     TooltipBox(positionProvider=TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip={ PlainTooltip { Text(label) } },state=rememberTooltipState()) {
-        Box(modifier.size(36.dp).semantics { contentDescription="Audiobook status"; stateDescription=label; liveRegion=LiveRegionMode.Polite },
+        Box(modifier.size(36.dp).semantics { contentDescription="Audiobook status".ui(); stateDescription=label; liveRegion=LiveRegionMode.Polite },
             contentAlignment=Alignment.Center) {
             Canvas(Modifier.size(14.dp)) {
                 val r=3.2f*density
@@ -326,7 +337,7 @@ private fun TuningScale(progress: Float,modifier: Modifier=Modifier) {
     val line=MaterialTheme.colorScheme.onSurfaceVariant
     val pointer=MaterialTheme.colorScheme.secondary
     val percent=(place*100).roundToInt()
-    Canvas(modifier.height(16.dp).semantics { contentDescription="Place in book"; stateDescription="$percent percent" }) {
+    Canvas(modifier.height(16.dp).semantics { contentDescription="Place in book".ui(); stateDescription=ui("@1 percent", percent) }) {
         val dp=density
         val base=size.height-3f*dp
         val ticks=40
@@ -346,7 +357,7 @@ private fun TuningScale(progress: Float,modifier: Modifier=Modifier) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlayDial(paused: Boolean,turns: Int,wood: Wood,dark: Boolean,click: ()->Unit) {
-    val label=if(paused) "Resume audiobook" else "Pause audiobook"
+    val label=if(paused) "Resume audiobook".ui() else "Pause audiobook".ui()
     val colors=MaterialTheme.colorScheme
     val press=remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
@@ -396,7 +407,7 @@ private fun PlayDial(paused: Boolean,turns: Int,wood: Wood,dark: Boolean,click: 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PresetKey(forward: Boolean,dark: Boolean,width: androidx.compose.ui.unit.Dp,click: ()->Unit) {
-    val label=if(forward) "Forward about 30 seconds" else "Back about 30 seconds"
+    val label=if(forward) "Forward about 30 seconds".ui() else "Back about 30 seconds".ui()
     val colors=MaterialTheme.colorScheme
     val press=remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
@@ -451,14 +462,14 @@ internal fun LibraryNarrationRow(library: Library, open: (Book) -> Unit) {
     if(!state.active) return
     val book=library.books.firstOrNull { it.id==state.bookId }
     Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).then(if(book!=null) Modifier.clickable(onClickLabel="Return to narrated book") { open(book) } else Modifier)
+        Column(Modifier.weight(1f).then(if(book!=null) Modifier.clickable(onClickLabel="Return to narrated book".ui()) { open(book) } else Modifier)
             .padding(vertical=8.dp)) {
             Text(state.title,style=MaterialTheme.typography.bodyMedium,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            state.message?.let { Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
+            state.message?.let { Text(it.messageText(),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        IconAction(if(state.paused) "Resume narration" else "Pause narration",if(state.paused) LeafIcons.Play else LeafIcons.Pause,
+        IconAction(if(state.paused) "Resume narration".ui() else "Pause narration".ui(),if(state.paused) LeafIcons.Play else LeafIcons.Pause,
             { if(state.paused) audio.resume() else audio.pause() })
-        IconAction("Stop narration",LeafIcons.Stop,audio::stop)
+        IconAction("Stop narration".ui(),LeafIcons.Stop,audio::stop)
     }
 }
 
@@ -466,16 +477,16 @@ internal fun LibraryNarrationRow(library: Library, open: (Book) -> Unit) {
 private fun NarrationProblemNotice(state: AudiobookState, settings: (() -> Unit)?, repairFolder: (() -> Unit)?) {
     var details by remember(state.error) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp)) {
-        Text(state.problem?.explanation ?: "Narration failed.",style=MaterialTheme.typography.bodySmall,
+        Text(state.problem?.explanation?.ui() ?: "Narration failed.".ui(),style=MaterialTheme.typography.bodySmall,
             color=MaterialTheme.colorScheme.error,modifier=Modifier.semantics { liveRegion=LiveRegionMode.Polite })
         androidx.compose.foundation.layout.FlowRow {
             if(state.problem==NarrationComponent.MODEL_ACCESS && repairFolder!=null)
-                TextButton(onClick=repairFolder) { Text("Restore model folder access") }
+                TextButton(onClick=repairFolder) { Text("Restore model folder access".ui()) }
             else if(state.problem==NarrationComponent.VOICE && settings!=null)
-                TextButton(onClick=settings) { Text("Choose voice") }
-            TextButton(onClick={ details=!details }) { Text(if(details) "Hide details" else "Details") }
+                TextButton(onClick=settings) { Text("Choose voice".ui()) }
+            TextButton(onClick={ details=!details }) { Text(if(details) "Hide details".ui() else "Details".ui()) }
         }
-        if(details) Text(state.error.orEmpty(),style=MaterialTheme.typography.bodySmall,
+        if(details) Text(state.error.orEmpty().messageText(),style=MaterialTheme.typography.bodySmall,
             modifier=Modifier.heightIn(max=120.dp).verticalScroll(rememberScrollState()))
     }
 }

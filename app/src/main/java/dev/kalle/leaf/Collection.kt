@@ -9,9 +9,9 @@ data class BookInfo(val title: String = "", val authors: List<String> = emptyLis
     val bookNumber: Double? = null)
 
 fun seriesNumber(value: Double): String = if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
-fun SeriesPart.label(): String = number?.let { "${seriesNumber(it)}. $name" } ?: name
+fun SeriesPart.label(): String = number?.let { "${seriesNumber(it).decimalDisplay()}. $name" } ?: name
 fun BookInfo.seriesLabel(): String = seriesPath.joinToString(" › ") { it.label() } +
-    (bookNumber?.let { " · Book ${seriesNumber(it)}" } ?: "")
+    (bookNumber?.let { ui(" · Book @1", seriesNumber(it).decimalDisplay()) } ?: "")
 
 enum class BrowseMode(val label: String) { ALL("All books"), SERIES("Series"), AUTHORS("Authors"), GENRES("Genres") }
 data class CollectionGroup(val name: String, val label: String, val count: Int, val order: Double? = null,

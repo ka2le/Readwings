@@ -18,7 +18,7 @@ import java.util.UUID
 
 internal data class BookNotesState(val entries: List<BookNotesWire.Entry> = emptyList(), val noteId: String? = null,
     val title: String = "", val error: String? = null, val pending: Boolean = false,
-    val candidates: List<Pair<String,String>>? = null)
+    val candidates: List<Pair<String,String>>? = null, val recoveryNotice: String? = null)
 
 /** Local cache and durable operations, replayed with per-operation receipts in Sir Knote. */
 internal class BookNotesLink private constructor(private val context: Context, private val book: Book) {
@@ -99,10 +99,10 @@ internal class BookNotesLink private constructor(private val context: Context, p
         val reply=context.contentResolver.call(uri,method,null,extra) ?: error("Sir Knote did not respond")
         require(reply.getInt("version")==1) { "Update both apps to connect book notes" }; return reply
     }
-    private fun accept(reply: Bundle, completed: String?=null) = synchronized(gate) {
+    private fun accept(reply: Bundle, completed: String?=null, rejected: Set<String> = emptySet()) = synchronized(gate) {
         var rows=BookNotesWire.decode(reply.getString("items","[]")); val remaining=JSONArray(); val queue=queue()
         for(i in 0 until queue.length()) {
-            val op=queue.getJSONObject(i); if(op.getString("id")==completed) continue
+            val op=queue.getJSONObject(i); if(op.getString("id")==completed || (rejected.isNotEmpty() && changedCommentIds(op).any { it in rejected })) continue
             remaining.put(op); rows=BookNotesWire.merge(rows,BookNotesWire.decode(op.getString("before")),BookNotesWire.decode(op.getString("after")))
         }
         check(prefs.edit().putString("$key:queue",remaining.toString()).putString("$key:items",BookNotesWire.encode(rows))
@@ -115,40 +115,28 @@ internal class BookNotesLink private constructor(private val context: Context, p
     private suspend fun synchronize() { syncGate.lock(); try {
         trusted()
         if(!observing) { context.contentResolver.registerContentObserver(uri,false,observer); observing=true }
-        if(synchronized(gate) { queue().let { q -> (0 until q.length()).any { q.getJSONObject(it).optBoolean("history") } } }) {
-            val reply=call("notesRead")
-            synchronized(gate) {
-                val pending=queue()
-                val operations=List(pending.length()) { i -> pending.getJSONObject(i).let {
-                    Triple(BookNotesWire.decode(it.getString("before")),BookNotesWire.decode(it.getString("after")),it.optBoolean("history"))
-                } }
-                val conflicts=conflictingCommentRecoveries(BookNotesWire.decode(reply.getString("items","[]")),operations)
-                if(conflicts.isNotEmpty()) {
-                    val retained=JSONArray()
-                    for(i in 0 until pending.length()) {
-                        val op=pending.getJSONObject(i)
-                        val before=operations[i].first.filterNot { it.id in conflicts }
-                        val after=operations[i].second.filterNot { it.id in conflicts }
-                        if(before!=after) retained.put(op.put("before",BookNotesWire.encode(before)).put("after",BookNotesWire.encode(after)))
-                    }
-                    check(prefs.edit().putString("$key:queue",retained.toString()).commit()) { "Could not retain newer Sir Knote comments" }
-                    conflicts.forEach { histories.remove(it) }
-                }
-                accept(reply)
-            }
-        }
+        var remote = call("notesRead")
         while(true) {
-            val op=synchronized(gate) { queue().let { if(it.length()>0) it.getJSONObject(0) else null } } ?: break
-            if(op.optBoolean("history")) {
-                // Older companions have no atomic conditional-write API. Check the latest remote
-                // text before replaying an offline Undo; discard stale recovery rather than overwrite it.
-                val reply=call("notesRead")
-                if(!commentRecoveryApplies(BookNotesWire.decode(reply.getString("items","[]")),
-                    BookNotesWire.decode(op.getString("before")),BookNotesWire.decode(op.getString("after")))) {
-                    accept(reply,op.getString("id")); continue
-                }
+            val pending = synchronized(gate) { queue() }
+            if (pending.length() == 0) break
+            val op = pending.getJSONObject(0)
+            val token = op.getString("id")
+            val changed = changedCommentIds(op)
+            val action = replayAction(remote.getBoolean("checkedText"), pending)
+            val skip = action == null
+            if (!skip) {
+                remote = call(requireNotNull(action), Bundle().apply {
+                    putString("token",token); putString("before",op.getString("before")); putString("after",op.getString("after"))
+                })
             }
-            accept(call("notesApply",Bundle().apply { putString("token",op.getString("id")); putString("before",op.getString("before")); putString("after",op.getString("after")) }),op.getString("id"))
+            synchronized(gate) {
+                if (skip || remote.getBoolean("conflict")) {
+                    changed.forEach { histories.remove(it) }
+                    mutable.value = mutable.value.copy(recoveryNotice = if (skip) "Update Sir Knote to sync passage Undo. Its current comment was kept."
+                        else "The comment changed in Sir Knote. Its newer text was kept.")
+                }
+                accept(remote,token, if (skip || remote.getBoolean("conflict")) changed else emptySet())
+            }
         }
         accept(call("notesRead"))
     } finally { syncGate.unlock() } }
@@ -156,6 +144,7 @@ internal class BookNotesLink private constructor(private val context: Context, p
         val list=JSONArray(call("notesCandidates").getString("candidates","[]"))
         synchronized(gate) { mutable.value=mutable.value.copy(candidates=List(list.length()) { i -> list.getJSONObject(i).let { it.getString("id") to it.getString("title") } },error=null) }
     } catch(e: Exception) { failed(e) } } }
+    fun dismissRecoveryNotice() = synchronized(gate) { mutable.value = mutable.value.copy(recoveryNotice = null) }
     fun clearCandidates() { synchronized(gate) { mutable.value=mutable.value.copy(candidates=null) } }
     fun link(id: String) { scope.launch { try {
         synchronize()

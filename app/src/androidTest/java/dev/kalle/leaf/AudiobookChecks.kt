@@ -145,11 +145,12 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
             shot("selection"); tap("Read aloud from here")
             check("Selection quick start opens setup without losing reading context",find("Choose model folder")!=null && surface(activity!!)==reader)
             tap("Back to reading controls"); tap("Books"); tap("Settings")
-            repeat(5) { if(find("Audiobook model folder")?.isVisibleToUser!=true) {
+            repeat(5) { if(find("Audiobook")?.isVisibleToUser!=true) {
                 nodes().firstOrNull { it.isScrollable && it.className=="android.widget.ScrollView" }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
                 runner.waitForIdleSync(); SystemClock.sleep(200)
             } }
-            check("Overview Settings reuses the divided Audiobook group",find("Audiobook model folder")!=null && find("Audiobook playback speed")!=null)
+            tap("Audiobook")
+            check("Overview Settings expands the shared Audiobook group",find("Audiobook model folder")!=null && find("Audiobook playback speed")!=null)
             shot("overview-settings")
             val speed=nodes().firstOrNull { it.rangeInfo?.min==.5f && it.rangeInfo?.max==2f }
             check("Playback speed edits directly in settings",speed?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,

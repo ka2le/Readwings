@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
-private fun percentage(value: Float) = ((value * 1000).roundToInt() / 10f).toString().removeSuffix(".0")
+private fun percentage(value: Float) = ((value * 1000).roundToInt() / 10f).toString().removeSuffix(".0").decimalDisplay()
 
 /** One navigation surface; page numbers follow the reader's current pagination. */
 @Composable
@@ -65,44 +65,44 @@ internal fun ReadingContents(place: Place, isPdf: Boolean, chapters: List<String
 
     TextField(percent, { percentEdited = true; percent = it }, modifier = Modifier.fillMaxWidth().onFocusChanged { percentFocused = it.isFocused }
         .semantics {
-            contentDescription = "Book percentage"
-            if (!isPdf && !bookPages.ready) stateDescription = "Estimated by section"
+            contentDescription = "Book percentage".ui()
+            if (!isPdf && !bookPages.ready) stateDescription = "Estimated by section".ui()
         }, colors = fieldColors,
-        label = { Text("Book position") }, suffix = { Text("%") }, singleLine = true,
+        label = { Text("Book position".ui()) }, suffix = { Text("%") }, singleLine = true,
         prefix = if (!isPdf && !bookPages.ready) ({ Text("≈") }) else null,
         isError = percent.isNotEmpty() && percentValue == null,
-        supportingText = if (percentValue == null && percent.isNotEmpty()) ({ Text("Enter 0–100") })
+        supportingText = if (percentValue == null && percent.isNotEmpty()) ({ Text("Enter 0–100".ui()) })
             else null,
         trailingIcon = if (percentValue != null && (percentFocused || percent != percentage(place.fraction))) ({
             TextButton(onClick = ::goPercent,
-                modifier = Modifier.semantics { contentDescription = "Go to percentage" }) { Text("Go") }
+                modifier = Modifier.semantics { contentDescription = "Go to percentage".ui() }) { Text("Go".ui()) }
         }) else null,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Go),
         keyboardActions = KeyboardActions(onGo = { goPercent() }))
     Slider((percentValue ?: (place.fraction * 100)).coerceIn(0f, 100f), { percentEdited = true; percent = percentage(it / 100) },
         onValueChangeFinished = ::goPercent, valueRange = 0f..100f,
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Book position slider" })
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Book position slider".ui() })
     TextField(page, { pageEdited = true; page = it }, modifier = Modifier.fillMaxWidth().onFocusChanged { pageFocused = it.isFocused }
-        .semantics { contentDescription = if(isPdf) "Page number" else "Book page number" },
+        .semantics { contentDescription = if(isPdf) "Page number".ui() else "Book page number".ui() },
         colors = fieldColors,
-        label = { Text(if(isPdf) "Page" else "Book page") },
+        label = { Text(if(isPdf) "Page".ui() else "Book page".ui()) },
         suffix = if(totalPages!=null) ({ Text("/ $totalPages") }) else null, singleLine = true, enabled=totalPages!=null,
         isError = totalPages!=null && page.isNotEmpty() && pageValue == null,
         supportingText = when {
-            !isPdf && totalPages==null -> ({ Text(if(bookPages.error!=null) "Book page count unavailable" else "Counting book pages · ${bookPages.counted}/${chapters.size}") })
-            pageValue==null && page.isNotEmpty() -> ({ Text("Enter 1–$totalPages") })
+            !isPdf && totalPages==null -> ({ Text(if(bookPages.error!=null) "Book page count unavailable".ui() else ui("Counting book pages · @1/@2", bookPages.counted, chapters.size)) })
+            pageValue==null && page.isNotEmpty() -> ({ Text(ui("Enter 1–@1", totalPages)) })
             else -> null
         },
         trailingIcon = if (pageValue != null && (pageFocused || page != currentPage?.toString())) ({
             TextButton(onClick = ::goPage,
-                modifier = Modifier.semantics { contentDescription = "Go to page" }) { Text("Go") }
+                modifier = Modifier.semantics { contentDescription = "Go to page".ui() }) { Text("Go".ui()) }
         }) else null,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
         keyboardActions = KeyboardActions(onGo = { goPage() }))
 
     if(!isPdf && bookPages.error!=null) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-        Text(bookPages.error,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=colors.error)
-        TextButton(onClick=onRetryPages) { Text("Retry") }
+        Text(bookPages.error.messageText(),Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=colors.error)
+        TextButton(onClick=onRetryPages) { Text("Retry".ui()) }
     }
     if (!isPdf && chapters.isNotEmpty()) {
         val chapterList = rememberLazyListState(initialFirstVisibleItemIndex = place.chapter.coerceIn(chapters.indices))
@@ -118,14 +118,14 @@ internal fun ReadingContents(place: Place, isPdf: Boolean, chapters: List<String
                     .background(if (current) colors.primaryContainer else Color.Transparent)
                     .clickable { finish(); onChapter(index) }.semantics {
                         selected = current
-                        contentDescription = "${chapters[index]}, page ${startPage?.toString() ?: "being counted"}"
-                        stateDescription = "Starts at $start% of book"
+                        contentDescription = ui("@1, page @2", chapters[index], startPage?.toString() ?: "being counted".ui())
+                        stateDescription = ui("Starts at @1% of book", start)
                     }.padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(chapters[index], modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 18.sp),
                         color = if (current) colors.onPrimaryContainer else colors.onSurface,
                         fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal)
-                    Text("p.${startPage?.toString() ?: "…"}", modifier = Modifier.padding(start = 8.dp).width(pageWidth),
+                    Text(ui("p.@1", startPage?.toString() ?: "…"), modifier = Modifier.padding(start = 8.dp).width(pageWidth),
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), textAlign = TextAlign.End, maxLines = 1,
                         color = if (current) colors.onPrimaryContainer else colors.onSurfaceVariant)
                     Text("$start%", modifier = Modifier.padding(start = 8.dp).widthIn(min = 42.dp),

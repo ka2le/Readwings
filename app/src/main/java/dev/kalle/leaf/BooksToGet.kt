@@ -13,7 +13,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -63,8 +62,7 @@ private class WishDrag {
 
 /** Sir Knotes' direct row editing and handle/drop interaction, inside the settings scroll surface. */
 @Composable
-internal fun BooksToGet(library: Library, scroll: ScrollState, viewport: Rect) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+internal fun BooksToGet(library: Library, scroll: ScrollState, viewport: Rect, expanded: Boolean) {
     val link = remember(library) { library.bookListLink }
     val linked by link.state.collectAsState()
     var items by remember { mutableStateOf(library.booksToGet.ifEmpty { listOf(ReadingWish()) }) }
@@ -81,7 +79,9 @@ internal fun BooksToGet(library: Library, scroll: ScrollState, viewport: Rect) {
         onDispose { lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(linked.items) {
-        val next = linked.items.toMutableList()
+        // A newer keystroke can already have committed while collection was scheduled.
+        // Reconcile against the current snapshot, never an older echo from the UI.
+        val next = link.state.value.items.toMutableList()
         // Blank input rows are local drafts. Remote refreshes keep their identity and insertion point.
         items.forEachIndexed { index, draft ->
             if (draft.text.isBlank() && next.none { it.id == draft.id }) {
@@ -119,17 +119,11 @@ internal fun BooksToGet(library: Library, scroll: ScrollState, viewport: Rect) {
         next.add(target + if (slot.after) 1 else 0, row)
         update(next)
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(role = Role.Button) {
-        if (expanded) {
-            focus.clearFocus(); keyboard?.hide()
-            update(items.filter { it.text.isNotBlank() }.ifEmpty { listOf(ReadingWish()) })
+    LaunchedEffect(expanded) {
+        if (!expanded) {
+            focusItem = null
+            items = items.filter { it.text.isNotBlank() }.ifEmpty { listOf(ReadingWish()) }
         }
-        expanded = !expanded
-    }.semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
-        verticalAlignment = Alignment.CenterVertically) {
-        Icon(LeafIcons.Checklist, null, Modifier.size(22.dp), tint = colors.primary)
-        Text("Books to get", Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.titleMedium)
-        Icon(if (expanded) LeafIcons.Collapse else LeafIcons.Expand, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
     }
     if (!expanded) return
     val currentViewport by rememberUpdatedState(viewport)
@@ -184,8 +178,9 @@ internal fun BooksToGet(library: Library, scroll: ScrollState, viewport: Rect) {
             key(item.id) {
                 DisposableEffect(item.id) { onDispose { drag.rows.remove(item.id) } }
                 val marker = drag.slot?.takeIf { it.id == item.id && drag.source != item.id }
+                val undoHere = removed?.let { it.second.coerceAtMost(items.lastIndex) == index } == true
                 Box(Modifier.onGloballyPositioned { drag.rows[item.id] = it.boundsInRoot() }) {
-                    WishRow(item, focusItem == item.id, { focusItem = null }, drag.source == item.id,
+                    WishRow(item, focusItem == item.id, { focusItem = null }, drag.source == item.id, undoHere,
                         edit = { text -> update(items.map { if (it.id == item.id) it.copy(text = text) else it }) },
                         toggle = { update(items.map { if (it.id == item.id) it.copy(checked = !it.checked) else it }) },
                         add = { add(item.id) },
@@ -199,28 +194,28 @@ internal fun BooksToGet(library: Library, scroll: ScrollState, viewport: Rect) {
                     if (marker != null) HorizontalDivider(Modifier.align(if (marker.after) Alignment.BottomCenter else Alignment.TopCenter),
                         thickness = 2.dp, color = colors.primary)
                 }
+                if (undoHere) removed?.let { (row, position) ->
+                    TextButton(onClick = {
+                        update(items.toMutableList().apply { add(position.coerceAtMost(size), row) })
+                        removed = null; focusItem = row.id
+                    }) { Text("Undo delete".ui()) }
+                }
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconAction("Add book", LeafIcons.Plus, { add() }, tint = colors.primary)
-            removed?.let { (row, index) ->
-                TextButton(onClick = {
-                    update(items.toMutableList().apply { add(index.coerceAtMost(size), row) })
-                    removed = null; focusItem = row.id
-                }) { Text("Undo delete") }
-            }
+            IconAction("Add book".ui(), LeafIcons.Plus, { add() }, tint = colors.primary)
         }
         linked.error?.let { problem ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(problem, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.error)
-                TextButton(onClick = link::refresh) { Text("Retry") }
+                Text(problem.messageText(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.error)
+                TextButton(onClick = link::refresh) { Text("Retry".ui()) }
             }
         }
     }
 }
 
 @Composable
-private fun WishRow(item: ReadingWish, takeFocus: Boolean, focused: () -> Unit, dragging: Boolean,
+private fun WishRow(item: ReadingWish, takeFocus: Boolean, focused: () -> Unit, dragging: Boolean, undoHere: Boolean,
     edit: (String) -> Unit, toggle: () -> Unit, add: () -> Unit, remove: () -> Unit,
     up: (() -> Unit)?, down: (() -> Unit)?) {
     val colors = MaterialTheme.colorScheme
@@ -236,10 +231,11 @@ private fun WishRow(item: ReadingWish, takeFocus: Boolean, focused: () -> Unit, 
         if (takeFocus) { requester.requestFocus(); keyboard?.show(); focused() }
     }
     val imeBottom = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)
-    LaunchedEffect(active, imeBottom, field.selection, field.text, caret) {
+    val undoSpace = with(androidx.compose.ui.platform.LocalDensity.current) { if (undoHere) 64.dp.toPx() else 0f }
+    LaunchedEffect(active, imeBottom, field.selection, field.text, caret, undoSpace) {
         if (active) {
             delay(60)
-            caret?.let { bring.bringIntoView(Rect(it.left, it.top - 12f, it.right + 12f, it.bottom + 24f)) }
+            caret?.let { bring.bringIntoView(Rect(it.left, it.top - 12f, it.right + 12f, it.bottom + 24f + undoSpace)) }
         }
     }
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).alpha(if (dragging) .4f else 1f)
@@ -247,22 +243,22 @@ private fun WishRow(item: ReadingWish, takeFocus: Boolean, focused: () -> Unit, 
         verticalAlignment = Alignment.CenterVertically) {
         Box {
             Box(Modifier.size(40.dp, 48.dp).clickable { menu = true }.semantics {
-                contentDescription = "Reorder ${item.text.ifBlank { "book" }}"
+                contentDescription = ui("Reorder @1", item.text.ifBlank { "book".ui() })
                 customActions = buildList {
-                    if (up != null) add(CustomAccessibilityAction("Move up") { up(); true })
-                    if (down != null) add(CustomAccessibilityAction("Move down") { down(); true })
+                    if (up != null) add(CustomAccessibilityAction("Move up".ui()) { up(); true })
+                    if (down != null) add(CustomAccessibilityAction("Move down".ui()) { down(); true })
                 }
             }, contentAlignment = Alignment.Center) {
                 Icon(LeafIcons.Drag, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
             }
             DropdownMenu(menu, { menu = false }) {
-                if (up != null) DropdownMenuItem({ Text("Move up") }, { menu = false; up() })
-                if (down != null) DropdownMenuItem({ Text("Move down") }, { menu = false; down() })
-                DropdownMenuItem({ Text("Delete") }, { menu = false; remove() })
+                if (up != null) DropdownMenuItem({ Text("Move up".ui()) }, { menu = false; up() })
+                if (down != null) DropdownMenuItem({ Text("Move down".ui()) }, { menu = false; down() })
+                DropdownMenuItem({ Text("Delete".ui()) }, { menu = false; remove() })
             }
         }
         Checkbox(item.checked, onCheckedChange = { toggle() }, enabled = item.text.isNotBlank(),
-            modifier = Modifier.size(40.dp, 48.dp).semantics { contentDescription = "Got ${item.text.ifBlank { "book" }}" })
+            modifier = Modifier.size(40.dp, 48.dp).semantics { contentDescription = ui("Got @1", item.text.ifBlank { "book".ui() }) })
         BasicTextField(field, { next ->
             field = next.copy(text = next.text.replace('\n', ' ')); edit(field.text)
         }, Modifier.weight(1f).focusRequester(requester)
@@ -279,16 +275,16 @@ private fun WishRow(item: ReadingWish, takeFocus: Boolean, focused: () -> Unit, 
                     }
                     else -> false
                 }
-            }.semantics { contentDescription = "Book title" }.padding(vertical = 12.dp).bringIntoViewRequester(bring),
+            }.semantics { contentDescription = "Book title".ui() }.padding(vertical = 12.dp).bringIntoViewRequester(bring),
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = if (item.checked) colors.onSurfaceVariant else colors.onSurface,
                 textDecoration = if (item.checked) TextDecoration.LineThrough else TextDecoration.None),
             cursorBrush = SolidColor(colors.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
             keyboardActions = KeyboardActions(onNext = { add() }),
             onTextLayout = { caret = it.getCursorRect(field.selection.end.coerceIn(0, it.layoutInput.text.length)) },
-            decorationBox = { inner -> Box { if (item.text.isEmpty()) Text("Book title", color = colors.onSurfaceVariant); inner() } })
+            decorationBox = { inner -> Box { if (item.text.isEmpty()) Text("Book title".ui(), color = colors.onSurfaceVariant); inner() } })
         Box(Modifier.size(48.dp)) {
-            if (active) IconAction("Delete book", LeafIcons.Close, remove, tint = colors.onSurfaceVariant)
+            if (active) IconAction("Delete book".ui(), LeafIcons.Close, remove, tint = colors.onSurfaceVariant)
         }
     }
 }

@@ -145,9 +145,9 @@ internal class PdfNotesLayer(context: Context, private val renderer: PdfRenderer
     private fun openActions() {
         actionMode=startActionMode(object: ActionMode.Callback2() {
             override fun onCreateActionMode(mode: ActionMode,menu: Menu): Boolean {
-                menu.add(0,android.R.id.textAssist,0,"Add note").setIcon(R.drawable.ic_note).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                menu.add(0,2,1,"Copy").setIcon(R.drawable.ic_copy).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                menu.add(0,3,2,"Read aloud from here").setIcon(R.drawable.ic_audio).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                menu.add(0,android.R.id.textAssist,0,"Add note".ui()).setIcon(R.drawable.ic_note).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                menu.add(0,2,1,"Copy".ui()).setIcon(R.drawable.ic_copy).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                menu.add(0,3,2,"Read aloud from here".ui()).setIcon(R.drawable.ic_audio).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 return true
             }
             override fun onPrepareActionMode(mode: ActionMode,menu: Menu)=false
@@ -155,7 +155,7 @@ internal class PdfNotesLayer(context: Context, private val renderer: PdfRenderer
                 val s=selected ?: return false
                 if(item.itemId==3) onNarrate(page,s.start)
                 else if(item.itemId==android.R.id.textAssist) onSelection(BookNotesWire.Passage(page,s.start,s.end,s.quote,page+1,(page+1.0)/pageCount*100,s.points).json().toString())
-                else context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Book passage",s.quote))
+                else context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Book passage".ui(),s.quote))
                 clearSelection(); return true
             }
             override fun onDestroyActionMode(mode: ActionMode) { selected=null; actionMode=null; invalidate() }

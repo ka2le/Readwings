@@ -8,7 +8,7 @@ import java.io.InputStream
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 
-data class Chapter(val path: String, val title: String)
+data class Chapter(val path: String, val title: String, val fallbackIndex: Int? = null)
 data class Epub(val directory: File, val chapters: List<Chapter>, val title: String,
     val author: String, val cover: File?, val catalog: BookInfo = BookInfo()) {
     companion object {
@@ -56,7 +56,8 @@ data class Epub(val directory: File, val chapters: List<Chapter>, val title: Str
                         ?: d.getElementsByTagNameNS("*", "title").item(0)?.textContent?.trim()?.takeIf { it.isNotBlank() }
                         ?: headings.firstOrNull { it.isNotBlank() }
                 }.getOrNull()
-                Chapter(file.relativeTo(dir).invariantSeparatorsPath, navigation[file.canonicalPath] ?: text ?: "Section ${i + 1}")
+                val title = navigation[file.canonicalPath] ?: text
+                Chapter(file.relativeTo(dir).invariantSeparatorsPath, title ?: "Section ${i + 1}", if (title == null) i + 1 else null)
             }
             require(chapters.isNotEmpty()) { "This EPUB has no readable chapters. Fixed-layout or protected EPUBs may need another edition." }
             val metadata = pkg.getElementsByTagNameNS("*", "meta")

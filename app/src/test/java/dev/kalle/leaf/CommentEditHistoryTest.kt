@@ -28,20 +28,20 @@ class CommentEditHistoryTest {
         assertEquals("Sir Knote edit",h.undo("new local edit"))
         assertFalse(h.canRedo("newer remote edit"))
     }
-    @Test fun offlineRecoveryRejectsNewerRemoteTextAndDeletionButKeepsNewPageReferences() {
-        val row=BookNotesWire.Entry("id","local",BookNotesWire.Passage(0,20,30,"quote",1,10.0))
-        val undo=row.copy(text="before")
-        assertFalse(commentRecoveryApplies(listOf(row.copy(text="Sir Knote")),listOf(row),listOf(undo)))
-        assertFalse(commentRecoveryApplies(emptyList(),listOf(row),listOf(undo)))
-        assertTrue(commentRecoveryApplies(listOf(row.copy(passage=row.passage!!.copy(bookPage=5))),listOf(row),listOf(undo)))
-    }
-    @Test fun offlineAutosavesBeforeUndoCannotOverwriteANewerRemoteEdit() {
-        val a=BookNotesWire.Entry("id","original"); val b=a.copy(text="local")
-        val operations=listOf(Triple(listOf(a),listOf(b),false),Triple(listOf(b),listOf(a),true))
-        assertEquals(setOf("id"),conflictingCommentRecoveries(listOf(a.copy(text="new remote")),operations))
-        assertEquals(setOf("id"),conflictingCommentRecoveries(emptyList(),operations))
-        assertTrue(conflictingCommentRecoveries(listOf(a),operations).isEmpty())
-        assertTrue(conflictingCommentRecoveries(listOf(b),operations).isEmpty())
+    @Test fun reconnectGuardsPendingTypingAndUndoButAllowsIndependentLegacyWork() {
+        val a = BookNotesWire.Entry("id","original")
+        fun op(row: BookNotesWire.Entry, next: String, history: Boolean) = org.json.JSONObject()
+            .put("before",BookNotesWire.encode(listOf(row)))
+            .put("after",BookNotesWire.encode(listOf(row.copy(text=next))))
+            .put("history",history)
+        val edit = op(a,"typed",false)
+        val undo = op(a.copy(text="typed"),"original",true)
+        val independent = op(a.copy(id="other"),"separate",false)
+        for (queue in listOf(listOf(edit,undo),listOf(undo))) {
+            assertEquals("notesApplyChecked",replayAction(true,org.json.JSONArray(queue)))
+            assertNull(replayAction(false,org.json.JSONArray(queue)))
+        }
+        assertEquals("notesApply",replayAction(false,org.json.JSONArray(listOf(independent,undo))))
     }
     @Test fun historiesAreScopedToOneComment() {
         val a=CommentEditHistory(); val b=CommentEditHistory()

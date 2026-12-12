@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
         private set
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppLanguage.load(this)
         // Compose1.9.3 eager semantics can visit detached Material nodes when a
         // contextual selection row disappears. Lazy semantics keeps accessibility
         // intact; this reader has no system-autofill fields.
@@ -69,7 +70,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         library = Library(applicationContext)
         readPassageIntent(intent)
-        setContent { LeafApp(this, library) }
+        setContent { LocalizedInterface { LeafApp(this, library) } }
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); readPassageIntent(intent) }
@@ -115,7 +116,7 @@ private fun LeafApp(activity: MainActivity, library: Library) {
                     library.savePlace(id,library.place(id).copy(chapter=p.chapter,offset=p.start,page=p.page-1,started=true))
                 }
                 library.lastBook=id; library.currentBook=id; selected=library.readingBook(book); style=library.style(book.id)
-            } else { selected=null; style=library.style(); android.widget.Toast.makeText(activity,"This book is unavailable in Readwing. Add or restore it from the library.",android.widget.Toast.LENGTH_LONG).show() }
+            } else { selected=null; style=library.style(); android.widget.Toast.makeText(activity,"This book is unavailable in Readwing. Add or restore it from the library.".ui(),android.widget.Toast.LENGTH_LONG).show() }
         }
     }
     var busy by remember { mutableStateOf(false) }
@@ -231,15 +232,15 @@ private fun LeafApp(activity: MainActivity, library: Library) {
                         val actual = library.books.firstOrNull { it.id == book.id } ?: book
                         library.lastBook = actual.id; library.currentBook = actual.id; selected = library.readingBook(actual); style = library.style(actual.id)
                     }, onFind = { findPhoneBooks() }, phoneStatus = phoneStatus,
-                    repairLabel = if (phoneIssue) { if (PhoneDiscovery.hasAccess(activity)) "Search again" else "Allow access" } else "Select folder",
+                    repairLabel = if (phoneIssue) { if (PhoneDiscovery.hasAccess(activity)) "Search again".ui() else "Allow access".ui() } else "Select folder".ui(),
                     onPhoneRepair = if (phoneIssue) ({ findPhoneBooks() }) else null,
                     onSettings = { showSettings = true }, haptics = haptics,
-                    showSettings = showSettings, onCloseSettings = { showSettings = false }, settings = { extras ->
+                    showSettings = showSettings, onCloseSettings = { showSettings = false }, settings = { collection, files ->
                         BackHandler { showSettings = false }
                         SettingsScreen(feel, style.dark, haptics, library, onFeel = { feel = it; library.feel = it },
                             brightness = style.brightness, onBrightness = { style = style.copy(brightness = it); library.saveStyle(null, style) },
                             onDark = { style = style.copy(dark = it); library.saveStyle(null, style) }, onBack = { showSettings = false },
-                            onFindBooks = { showSettings = false; findPhoneBooks() }, findingBooks = busy, extras = extras)
+                            collection = collection, files = files)
                     })
             }
         }
@@ -251,7 +252,7 @@ private fun LibraryScreen(books: List<Book>, library: Library, style: ReadingSty
     problem: String?, onTheme: () -> Unit, onAdd: () -> Unit, onRefresh: () -> Unit,
     onRepair: () -> Unit, onOpen: (Book) -> Unit, onFind: () -> Unit, phoneStatus: String?, repairLabel: String,
     onPhoneRepair: (() -> Unit)?, onSettings: () -> Unit, haptics: Haptics, showSettings: Boolean,
-    onCloseSettings: () -> Unit, settings: @Composable (@Composable ColumnScope.() -> Unit) -> Unit) = OrganizedLibraryScreen(
+    onCloseSettings: () -> Unit, settings: CollectionSettings) = OrganizedLibraryScreen(
         books, library, style, busy, problem, onTheme, onAdd, onRefresh, onPhoneRepair ?: onRepair, onOpen,
         onFind, phoneStatus, repairLabel, onSettings, haptics, showSettings, onCloseSettings, settings)
 
@@ -302,9 +303,9 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
         val cursor=start ?: surface?.speechStart() ?: return
         if(!audioModelState.ready) { pendingNarration=cursor; audioSettings(); return }
         pendingNarration=null; circle=null; panel=null
-        runCatching { checkNotNull(surface) { "Reopen this book to start narration." }.speechSourceFactory() }
+        runCatching { checkNotNull(surface) { "Reopen this book to start narration.".ui() }.speechSourceFactory() }
             .onSuccess { audiobook.start(book,it,cursor) }
-            .onFailure { android.widget.Toast.makeText(context,it.message,android.widget.Toast.LENGTH_SHORT).show() }
+            .onFailure { android.widget.Toast.makeText(context,it.message?.messageText(),android.widget.Toast.LENGTH_SHORT).show() }
     }
     val notes=remember(book.id) { BookNotesLink.get(context,book) }
     val notesState by notes.state.collectAsState()
@@ -342,18 +343,18 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                         runCatching { BookNotesWire.passage(org.json.JSONObject(raw)) }.onSuccess { passage ->
                             val entry=BookNotesWire.Entry(java.util.UUID.randomUUID().toString(),"",passage)
                             notes.put(entry); commentId=entry.id; focusComment=true; circle=null; panel=null
-                        }.onFailure { android.widget.Toast.makeText(context,"This selection could not be saved. Select the passage again.",android.widget.Toast.LENGTH_LONG).show() }
+                        }.onFailure { android.widget.Toast.makeText(context,"This selection could not be saved. Select the passage again.".ui(),android.widget.Toast.LENGTH_LONG).show() }
                     }, onComment = { commentId=it; focusComment=true; circle=null; panel=null },
                     onNarrate = { chapter,offset -> narrate(SpeechCursor(chapter,offset)) },
                     onBookPages = { bookPages=surface?.bookPages() ?: BookPages(); notes.resolveBookPages(bookPages.notePages,bookPages.total) })
                     .also { surface = it }
             }, modifier = Modifier.fillMaxSize().padding(top=returnSpace,bottom=playerSpace),
-                onRelease = { it.dispose() })
+                onRelease = { it.dispose() }, update = { it.updateLanguage() })
         }
         if (loading) Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(Modifier.size(28.dp), color = MaterialTheme.colorScheme.primary, strokeWidth = 2.dp,
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest)
-            Text("Steeping…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text("Steeping…".ui(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 12.dp))
         }
         if (problem != null) {
@@ -361,12 +362,12 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                 .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(28.dp)).padding(24.dp)) {
                 Text(book.title, style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(12.dp))
-                Text(problem!!, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(problem!!.messageText(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { problem = null; loading = true; retry++ }) { Text("Retry") }
-                    if (surface?.accessDenied == true) TextButton(onClick = onRepair) { Text(if (book.phoneDiscovered) "Allow phone access" else "Restore folder access") }
+                    TextButton(onClick = { problem = null; loading = true; retry++ }) { Text("Retry".ui()) }
+                    if (surface?.accessDenied == true) TextButton(onClick = onRepair) { Text(if (book.phoneDiscovered) "Allow phone access".ui() else "Restore folder access".ui()) }
                 }
-                TextButton(onClick = onExit) { Text("Back to books") }
+                TextButton(onClick = onExit) { Text("Back to books".ui()) }
             }
         }
         if (circle != null && problem == null) {
@@ -390,12 +391,12 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                     .shadow(16.dp, RoundedCornerShape(30.dp)).clip(RoundedCornerShape(30.dp)).background(colors.surfaceContainerLow)
                     .pointerInput(Unit) { detectTapGestures {} }.padding(horizontal = if(panel=="contents") 14.dp else 22.dp, vertical = if(panel=="contents") 10.dp else 18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(when (panel) { "ink" -> "Brightness"; "size" -> if (book.format == "pdf") "Page zoom" else "Font"
-                            "audio" -> "Audiobook"
-                            "feel" -> "Settings"; "notes" -> notesState.title.ifBlank { book.title }; else -> book.title },
+                        Text(when (panel) { "ink" -> "Brightness".ui(); "size" -> if (book.format == "pdf") "Page zoom".ui() else "Font".ui()
+                            "audio" -> "Audiobook".ui()
+                            "feel" -> "Settings".ui(); "notes" -> notesState.title.ifBlank { book.title }; else -> book.title },
                             style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if(panel=="notes") IconAction("Open book note in Sir Knote",LeafIcons.Note,{ notes.open() })
-                        IconAction(if (panel == "contents") "Back to reading" else "Back to reading controls", LeafIcons.Close, {
+                        if(panel=="notes") IconAction("Open book note in Sir Knote".ui(),LeafIcons.Note,{ notes.open() })
+                        IconAction(if (panel == "contents") "Back to reading".ui() else "Back to reading controls".ui(), LeafIcons.Close, {
                             if (panel == "contents") circle = null
                             panel = null
                         })
@@ -405,8 +406,8 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                         when (panel) {
                             "notes" -> {
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                                    Text("Show comments",Modifier.weight(1f))
-                                    Switch(notesVisible,{ notesVisible=it; notePrefs.edit().putBoolean("${book.id}:visible",it).apply() },modifier=Modifier.semantics { contentDescription="Show book comments" })
+                                    Text("Show comments".ui(),Modifier.weight(1f))
+                                    Switch(notesVisible,{ notesVisible=it; notePrefs.edit().putBoolean("${book.id}:visible",it).apply() },modifier=Modifier.semantics { contentDescription="Show book comments".ui() })
                                 }
                                 BookNotesPanel(notes,notesState,jump={ surface?.jumpTo(it); panel=null; circle=null },showHeader=false)
                             }
@@ -414,30 +415,30 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                                 AudiobookSettings(audioModels,divider=false)
                                 val retryCursor=pendingNarration ?: audioState.cursor?.takeIf { audioState.bookId==book.id && audioState.error!=null }
                                 if(audioModelState.ready && (!audioState.active || audioState.bookId!=book.id)) TextButton(onClick={ narrate(retryCursor) }) {
-                                    Text(if(retryCursor!=null) "Read from here" else "Read from page top")
+                                    Text(if(retryCursor!=null) "Read from here".ui() else "Read from page top".ui())
                                 }
                             }
                             "feel" -> {
                                 ReadingFeelContent(feel, haptics, onFeel)
                                 val markedRead = remember(place, readRevision) { library.isRead(book.id) }
                                 TextButton(onClick = { library.setRead(book.id, !markedRead); readRevision++ }) {
-                                    Text(if (markedRead) "Mark as unread" else "Mark as read")
+                                    Text(if (markedRead) "Mark as unread".ui() else "Mark as read".ui())
                                 }
                                 AudiobookSettings(audioModels)
                             }
                             "ink" -> {
-                                Row { Text("Text", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                Row { Text("Text".ui(), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                                     Text("${(style.ink * 100).roundToInt()}%", color = colors.primary) }
                                 Slider(style.ink, { change(style.copy(ink = it)) }, valueRange = .3f..1f,
-                                    modifier = Modifier.semantics { contentDescription = "Text brightness" })
+                                    modifier = Modifier.semantics { contentDescription = "Text brightness".ui() })
                                 Spacer(Modifier.height(10.dp))
-                                ScreenBrightnessControl(style.brightness, { change(style.copy(brightness = it)) }, label = "Screen")
+                                ScreenBrightnessControl(style.brightness, { change(style.copy(brightness = it)) }, label = "Screen".ui())
                                 if (!PhoneBrightness.allowed(context)) TextButton(onClick = {
                                     brightnessAccess.launch(Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS,
                                         Uri.parse("package:${context.packageName}")))
-                                }) { Text("Allow phone brightness control") }
-                                Text(if (PhoneBrightness.allowed(context)) "Also changes phone brightness; adaptive brightness is off."
-                                    else "Allow phone control to keep this brightness after leaving Readwing.", style = MaterialTheme.typography.bodySmall,
+                                }) { Text("Allow phone brightness control".ui()) }
+                                Text(if (PhoneBrightness.allowed(context)) "Also changes phone brightness; adaptive brightness is off.".ui()
+                                    else "Allow phone control to keep this brightness after leaving Readwing.".ui(), style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant)
                             }
                             "size" -> {
@@ -446,14 +447,14 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
                                 if(isPdf) {
                                     Text("${(style.pdfZoom * 100).roundToInt()}%",color=colors.primary)
                                     Slider(style.pdfZoom,{ change(style.copy(pdfZoom=it)) },valueRange=1f..4f,
-                                        modifier=Modifier.semantics { contentDescription="Page zoom" })
-                                    Text("Pinch to zoom. Drag to move around the page. Return to 100% to swipe between pages.",
+                                        modifier=Modifier.semantics { contentDescription="Page zoom".ui() })
+                                    Text("Pinch to zoom. Drag to move around the page. Return to 100% to swipe between pages.".ui(),
                                         style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
-                                    TextButton(onClick={ change(style.copy(pdfZoom=1f)) }) { Text("Fit page") }
+                                    TextButton(onClick={ change(style.copy(pdfZoom=1f)) }) { Text("Fit page".ui()) }
                                 }
                             }
                             else -> {
-                                if(canReturn) TextButton(onClick={ surface?.returnToOrigin(); circle=null; panel=null }) { Text("Return to previous passage") }
+                                if(canReturn) TextButton(onClick={ surface?.returnToOrigin(); circle=null; panel=null }) { Text("Return to previous passage".ui()) }
                                 ReadingContents(place, book.format == "pdf", surface?.chapterTitles().orEmpty(), availableHeight, bookPages=bookPages, onRetryPages={ surface?.retryBookPages() },
                                     onPage = { value -> surface?.let { it.deliberateJump { it.jumpBookPage(value) } } },
                                     onProgress = { value -> surface?.let { it.deliberateJump { it.jumpProgress(value) } } },
@@ -468,8 +469,8 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
             Surface(Modifier.align(Alignment.TopStart).onSizeChanged { returnPointHeight=it.height }.fillMaxWidth(),
                 shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.surfaceContainerLow) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    TextButton(onClick={ surface?.returnToOrigin() },modifier=Modifier.weight(1f)) { Text("Return to previous passage") }
-                    IconAction("Dismiss reading return point",LeafIcons.Close,{ surface?.dismissReturnPoint() })
+                    TextButton(onClick={ surface?.returnToOrigin() },modifier=Modifier.weight(1f)) { Text("Return to previous passage".ui()) }
+                    IconAction("Dismiss reading return point".ui(),LeafIcons.Close,{ surface?.dismissReturnPoint() })
                 }
             }
         }
@@ -491,8 +492,8 @@ private fun ReadingScreen(book: Book, library: Library, initialStyle: ReadingSty
         }
         if(removedComment!=null && commentId==null) Snackbar(
             modifier=Modifier.align(Alignment.BottomCenter).imePadding().padding(12.dp),
-            action={ TextButton(onClick={ removedComment?.let { notes.put(it); commentId=it.id; focusComment=true }; removedComment=null }) { Text("Undo") } },
-            dismissAction={ TextButton(onClick={ removedComment=null }) { Text("Dismiss") } }) { Text("Comment deleted") }
+            action={ TextButton(onClick={ removedComment?.let { notes.put(it); commentId=it.id; focusComment=true }; removedComment=null }) { Text("Undo".ui()) } },
+            dismissAction={ TextButton(onClick={ removedComment=null }) { Text("Dismiss".ui()) } }) { Text("Comment deleted".ui()) }
     }
 }
 
@@ -513,14 +514,14 @@ private fun SettingsWheel(modifier: Modifier, style: ReadingStyle, format: Strin
     LaunchedEffect(Unit) { open.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = .72f, stiffness = 420f)) }
     val isPdf = format == "pdf"
     val slots = listOf(
-        WheelSlot(if (style.dark) "Day" else "Night", if (style.dark) LeafIcons.Sun else LeafIcons.Moon, null) { haptics.play(view, Haptics.Kind.TOGGLE); onTheme() },
-        WheelSlot("Brightness", LeafIcons.Brightness, null) { onPanel("ink") },
-        WheelSlot(if (isPdf) "Zoom" else "Font", if(isPdf) LeafIcons.Fit else LeafIcons.Font, null) { onPanel("size") },
-        WheelSlot(if(audioActive) "Audiobook" else "Read aloud",if(audioActive) LeafIcons.Cog else LeafIcons.Audio,null) { onNarrate() },
-        WheelSlot("Notes", LeafIcons.Note, null) { onPanel("notes") },
-        WheelSlot("Settings", LeafIcons.Cog, null) { onPanel("feel") },
-        WheelSlot("Chapters", LeafIcons.Contents, null) { onPanel("contents") },
-        WheelSlot("Books", LeafIcons.Back, null) { onLibrary() })
+        WheelSlot(if (style.dark) "Day".ui() else "Night".ui(), if (style.dark) LeafIcons.Sun else LeafIcons.Moon, null) { haptics.play(view, Haptics.Kind.TOGGLE); onTheme() },
+        WheelSlot("Brightness".ui(), LeafIcons.Brightness, null) { onPanel("ink") },
+        WheelSlot(if (isPdf) "Zoom".ui() else "Font".ui(), if(isPdf) LeafIcons.Fit else LeafIcons.Font, null) { onPanel("size") },
+        WheelSlot(if(audioActive) "Audiobook".ui() else "Read aloud".ui(),if(audioActive) LeafIcons.Cog else LeafIcons.Audio,null) { onNarrate() },
+        WheelSlot("Notes".ui(), LeafIcons.Note, null) { onPanel("notes") },
+        WheelSlot("Settings".ui(), LeafIcons.Cog, null) { onPanel("feel") },
+        WheelSlot("Chapters".ui(), LeafIcons.Contents, null) { onPanel("contents") },
+        WheelSlot("Books".ui(), LeafIcons.Back, null) { onLibrary() })
     val accents = if (style.dark) WheelNight else WheelDay
     BoxWithConstraints(modifier.graphicsLayer {
         val o = open.value
@@ -554,14 +555,21 @@ private fun SettingsWheel(modifier: Modifier, style: ReadingStyle, format: Strin
                     contentAlignment = Alignment.Center) {
                     if (slot.icon != null) Icon(slot.icon, null, Modifier.size(21.dp), tint = palette.onSurface)
                 }
-                Text(slot.label, fontSize = 11.sp, maxLines = 1, color = palette.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                val compact = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.1f
+                val caption = if (compact && AppLanguage.locale.language == "sv") when (slot.icon) {
+                    LeafIcons.Cog -> if (audioActive && slot.label == "Audiobook".ui()) slot.label else "Inställn."
+                    LeafIcons.Note -> "Anteckn."
+                    LeafIcons.Brightness -> "Ljus"
+                    else -> slot.label
+                } else slot.label
+                Text(caption, fontSize = 11.sp, maxLines = 1, color = palette.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
             }
         }
         Column(Modifier.align(Alignment.Center).size(d * .34f).clip(CircleShape).clickable(onClick = onClose)
-            .semantics { contentDescription = "Close reading controls" },
+            .semantics { contentDescription = "Close reading controls".ui() },
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.titleLarge, color = palette.onSurface)
-            Text(if (fraction >= .999f) "the end" else "read", fontSize = 10.sp, color = palette.onSurfaceVariant, letterSpacing = 1.sp)
+            Text(if (fraction >= .999f) "the end".ui() else "read".ui(), fontSize = 10.sp, color = palette.onSurfaceVariant, letterSpacing = 1.sp)
         }
     }
 }
