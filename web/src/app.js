@@ -5,6 +5,7 @@ import { preferences as prefs, savePreferences, t, decimal, pageTurn, paintRange
 import { settingsHtml, setupSettings } from './settings.js';
 import { setupNotes, cleanNotes } from './notes.js';
 import { setupSpeech } from './speech.js';
+import { assignInfo, readInfo } from './collection.js';
 import { paginate } from './pagination.js';
 import JSZip from 'jszip';
 import * as pdfjs from 'pdfjs-dist';
@@ -152,7 +153,9 @@ function drawLibrary() {
   $('#shelves').classList.toggle('list',!prefs.shelves);
   $('#allBooks').hidden = !state.favourites;
   $('#allBooks').onclick = () => {state.favourites=false;drawLibrary();};
-  const books = state.books.filter(b => (!state.favourites || b.favourite) && `${b.title} ${b.author} ${b.name}`.toLowerCase().includes(state.query.toLowerCase())).sort((a,b) => b.updated - a.updated);
+  const books = state.books.filter(b => (!state.favourites || b.favourite) &&
+    [b.title,b.author,b.name,...(b.organization?.genres??[]),...(b.organization?.seriesPath??[]).map(part=>part.name)]
+      .join(' ').toLowerCase().includes(state.query.toLowerCase())).sort((a,b) => b.updated - a.updated);
   $('#empty').hidden = state.books.length > 0;
   $('#addBooks').hidden = state.books.length === 0;
   $('.search-row').hidden = state.books.length === 0;
@@ -494,7 +497,7 @@ async function exportBooks(books) {
   if (books.reduce((sum, book) => sum + book.blob.size, 0) > 350 * 1024 * 1024) { message('This library is too large for one portable backup. Use each book’s More → Export book backup to download smaller, importable backups.'); return; }
   message('Preparing your backup…'); $('#exportBackup').disabled = true;
   try { const zip = new JSZip(); const manifest = { app: 'readwings-web', version: 1, books: [] };
-    for (const book of books) { const path = `books/${book.id}.${book.format}`; manifest.books.push({ path, name: book.name, position: book.position, prefs: book.prefs, notes: book.notes, showComments: book.showComments, read: book.read, favourite: book.favourite }); zip.file(path, book.blob.arrayBuffer()); }
+    for (const book of books) { const path = `books/${book.id}.${book.format}`; manifest.books.push({ path, name: book.name, organization:book.organization, position: book.position, prefs: book.prefs, notes: book.notes, showComments: book.showComments, read: book.read, favourite: book.favourite }); zip.file(path, book.blob.arrayBuffer()); }
     zip.file('readwings.json', JSON.stringify(manifest)); const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `Readwings-${new Date().toISOString().slice(0,10)}.zip`; a.click(); setTimeout(() => URL.revokeObjectURL(url),60000); message('Backup downloaded. It includes your books, reading positions and preferences.');
   } catch (error) { message(`Backup could not be created: ${error.message}. Use each book’s More → Export book backup to try a smaller backup.`); } finally { drawLibrary(); }
 }
@@ -508,6 +511,7 @@ $('#backupFile').onchange = async e => {
       const name = typeof item.name === 'string' && /\.(epub|pdf)$/i.test(item.name) ? item.name : item.path.split('/').pop();
       const book = await makeBook(new File([await zip.file(item.path).async('uint8array')], name));
       if (state.books.some(b => b.id === book.id)) { skipped++; continue; }
+      if (item.organization) assignInfo(book,readInfo(item.organization));
       book.notes=cleanNotes(item.notes); book.showComments=item.showComments!==false; book.read=item.read===true; book.favourite=item.favourite===true; book.prefs = safePrefs(item.prefs); book.position = safePosition(item.position); state.books.push(book); await persist(book); added++;
     } message(`Imported ${added} book${added===1?'':'s'}.${skipped ? ` Kept ${skipped} existing book${skipped===1?'':'s'} and their saved places.` : ''}`);
   } catch (error) { message(`Import stopped: ${error.message} Books already imported are available; existing books are kept. Choose a valid Readwings backup to retry.`); } drawLibrary();

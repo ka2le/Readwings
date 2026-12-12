@@ -1,3 +1,4 @@
+import { collectionTools, setupCollection } from './collection-ui.js';
 import { preferences as prefs, savePreferences, turns, millis, feedback, paintRange, bindLanguage, decimal, t } from './preferences.js';
 
 const $ = s => document.querySelector(s);
@@ -34,7 +35,7 @@ export function settingsHtml(icons) {
       ${range('rate','Playback speed',.5,2,.1)}
       <button id="readHere">Read aloud</button>`)}
     <div id="librarySettings">
-      ${group('collectionGroup','Collection',icons.shelf,`${toggle('shelfView','Books on shelves')}<button id="favourites">Favourites</button>`)}
+      ${group('collectionGroup','Collection',icons.shelf,`${toggle('shelfView','Books on shelves')}<button id="favourites">Favourites</button>${collectionTools}`)}
       ${group('filesGroup','Files & backups',icons.files,`
         <button id="addMore">Open books</button>
         <button id="exportBackup">Export backup</button><button id="importBackup">Import backup</button>
@@ -51,6 +52,7 @@ export function settingsHtml(icons) {
 
 export function setupSettings({state,drawLibrary,persist,closePanel,fullScreen,refreshReader}) {
   const localize = bindLanguage($('#app'));
+  const resetCollection = setupCollection(state,drawLibrary);
   const settings = $('#readerPanel');
   const paint = () => {
     $('#night').checked = prefs.style.theme === 'night';
@@ -116,7 +118,7 @@ export function setupSettings({state,drawLibrary,persist,closePanel,fullScreen,r
     $('#undoWish').hidden = true; removed = null;
   };
   function localizeSettings() {
-    localize(); paint(); showWishes(); drawLibrary(); refreshReader();
+    localize(); paint(); showWishes(); resetCollection(); drawLibrary(); refreshReader();
     if (settings.dataset.panel === 'settingsPanel') {
       $('#panelTitle').textContent = t('Settings');
       $('#closePanel').setAttribute('aria-label',t(state.current?'Back to reading controls':'Back to books'));
@@ -147,6 +149,7 @@ export function setupSettings({state,drawLibrary,persist,closePanel,fullScreen,r
     $('#defaultStyle').hidden = reader;
     $('#bookSettings').hidden = !reader;
     $('#librarySettings').hidden = reader;
+    resetCollection();
     if(reader) $('#readingGroup').removeAttribute('name');
     else $('#readingGroup').name='settingsGroup';
     $('#readingGroup').open = true;

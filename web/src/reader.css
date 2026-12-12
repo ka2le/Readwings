@@ -58,6 +58,11 @@ body[data-reading-theme=day] #readerPanel.collection-settings { --panel:#fffaf4;
 .languages { flex-wrap:wrap; }
 .languages .font-option { flex:1; font-weight:400; font-size:.92rem; }
 #librarySettings { gap:0; }
+#organization { min-width:0; overflow-wrap:anywhere; }
+#reviewCollection ul { padding:0 0 0 1.1em; max-height:35dvh; overflow:auto; }
+#reviewCollection li { margin-block:.6em; }
+#reviewCollection li div { color:var(--muted); font-size:.94em; }
+#collectionStatus:empty { display:none; }
 #readerPanel:not(.collection-settings) #readingGroup { border:0; }
 #readerPanel:not(.collection-settings) #readingGroup>summary { display:none; }
 #readerPanel:not(.collection-settings) #readingGroup>div { padding-left:0; }
