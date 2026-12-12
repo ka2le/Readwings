@@ -33,5 +33,13 @@ export function paginate(frame, position = {}) {
     const list=[...doc.querySelectorAll('main p, main h1, main h2, main h3, main h4, main li, main img, main blockquote, main pre')];
     const el=list[position.block]; if(el){const range=doc.createRange();range.selectNodeContents(flow);range.setEndBefore(el);jumpOffset(range.toString().length+Math.floor(el.textContent.length*(position.fraction||0)));}
   }
-  return {get page(){return page;},count,offset,setPage,jumpOffset,jumpAnchor(id){const el=doc.getElementById(id);if(el){flow.style.transform='none';setPage(Math.floor(Math.max(0,el.getBoundingClientRect().left-16)/width));}}};
+  const endOffset = () => {
+    if (page+1>=count) return flow.textContent.length;
+    const saved=page;
+    setPage(page+1);
+    const end=offset();
+    setPage(saved);
+    return end;
+  };
+  return {flow,endOffset,get page(){return page;},count,offset,setPage,jumpOffset,jumpAnchor(id){const el=doc.getElementById(id);if(el){flow.style.transform='none';setPage(Math.floor(Math.max(0,el.getBoundingClientRect().left-16)/width));}}};
 }
