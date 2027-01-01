@@ -12,7 +12,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,15 +27,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,6 +48,58 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+
+/** Fit the complete labels, otherwise keep the current view and every alternative within reach. */
+@Composable
+private fun LibraryTabs(mode: BrowseMode, browserContext: Boolean, inside: Boolean, modifier: Modifier,
+    choose: (BrowseMode) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val tabs = BrowseMode.entries.filter { it != BrowseMode.GENRES }
+    val labelStyle = MaterialTheme.typography.titleMedium
+    val measure = rememberTextMeasurer()
+    BoxWithConstraints(modifier) {
+        val labelsWidth = tabs.sumOf { measure.measure(it.label.ui(), labelStyle).size.width }
+        val inset = with(LocalDensity.current) { ((constraints.maxWidth - labelsWidth) / (tabs.size * 2)).toDp() }
+        val compact = inset < 4.dp
+        val padding = inset.coerceIn(4.dp, 8.dp)
+        var menu by remember { mutableStateOf(false) }
+        Row(verticalAlignment = Alignment.Bottom) {
+            for (option in if (compact) listOf(mode) else tabs) {
+                val active = !browserContext && option == mode
+                Column(Modifier.width(IntrinsicSize.Max).clip(RoundedCornerShape(4.dp))
+                    .clickable(role = if (compact) Role.Button else Role.Tab,
+                        onClickLabel = if (compact) "Library views".ui() else null) {
+                        if (compact) menu = true else choose(option)
+                    }
+                    .semantics {
+                        if (compact) stateDescription = if (menu) "Expanded".ui() else "Collapsed".ui()
+                        else selected = active
+                    }.padding(start = padding, end = padding, top = 12.dp, bottom = 6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(option.label.ui(), style = labelStyle, modifier = Modifier.weight(1f, fill = false),
+                            color = if (active) colors.onSurface else colors.onSurfaceVariant)
+                        if (compact) Icon(if (menu) LeafIcons.Collapse else LeafIcons.Expand,
+                            null, Modifier.padding(start = 6.dp).size(20.dp))
+                    }
+                    Canvas(Modifier.fillMaxWidth().padding(top = 3.dp).height(5.dp)) {
+                        if (active) drawPath(brushStroke(Offset(0f, size.height * .7f), Offset(size.width * .3f, size.height * .05f),
+                            Offset(size.width * .72f, size.height * .25f), Offset(size.width, size.height * .5f), size.height),
+                            colors.primary.copy(alpha = if (inside) .5f else 1f))
+                    }
+                }
+            }
+        }
+        if (compact) DropdownMenu(menu, { menu = false }, containerColor = colors.surfaceContainerLow,
+            shape = RoundedCornerShape(4.dp)) {
+            tabs.forEach { option ->
+                val active = !browserContext && option == mode
+                DropdownMenuItem(text = { Text(option.label.ui(), color = if (active) colors.primary else colors.onSurface) },
+                    modifier = Modifier.semantics { selected = active },
+                    onClick = { menu = false; choose(option) })
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -69,6 +124,8 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
     var navigationVersion by remember { mutableIntStateOf(0) }
     var shelfEditing by remember { mutableStateOf(false) }
     val compactShelfEditor = shelfEditing && WindowInsets.isImeVisible
+    var searchFocused by remember { mutableStateOf(false) }
+    val typingSearch = showSearch && searchFocused && WindowInsets.isImeVisible && !shelfEditing
     var transfer by rememberSaveable { mutableStateOf<String?>(null) }
     var export by rememberSaveable(stateSaver = MetadataExport.Saver) { mutableStateOf(MetadataExport()) }
     var transferError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -150,56 +207,56 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
         } catch (e: Exception) { copyStatus = e.message ?: "This folder did not grant write access. Choose a writable folder." }
     }
     val colors = MaterialTheme.colorScheme
+    @Composable fun recovery(message: String) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(18.dp))
+            .background(colors.secondaryContainer).verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = if (books.isEmpty()) 4.dp else 12.dp)) {
+            Text(message.messageText(), color = colors.onSecondaryContainer, style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = onRepair, enabled = !busy, contentPadding = PaddingValues(0.dp)) { Text(repairLabel) }
+        }
+    }
     val androidView = LocalView.current
     var shelfView by remember { mutableStateOf(library.shelfView) }
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().widthIn(max = 860.dp).padding(horizontal = 20.dp)
+        Column(Modifier.fillMaxSize().safeDrawingPadding().widthIn(max = 860.dp).padding(horizontal = CollectionGutter)
             .then(if (showSettings) Modifier.clearAndSetSemantics { } else Modifier)) {
             // One quiet row: where you are in the collection on the left, search and settings on the right.
-            if (!compactShelfEditor) Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.Bottom) {
-                    if (books.isNotEmpty()) BrowseMode.entries.filter { it != BrowseMode.GENRES }.forEach { option ->
-                        val tabInset = if (AppLanguage.locale.language == "sv") 4.dp else 8.dp
-                        val chosen = !browserContext && option == mode && path.isEmpty()
-                        val inside = !browserContext && option == mode && path.isNotEmpty()
-                        Column(Modifier.width(IntrinsicSize.Max).clip(RoundedCornerShape(4.dp))
-                            .clickable { if (browserContext || option != mode || path.isNotEmpty()) { haptics.play(androidView, Haptics.Kind.TOGGLE); navigate(option, emptyList()) } }
-                            .semantics { selected = !browserContext && option == mode; role = Role.Tab }
-                            .padding(start = tabInset, end = tabInset, top = 12.dp, bottom = 6.dp)) {
-                            Text(option.label.ui(), style = MaterialTheme.typography.titleMedium, maxLines = 1,
-                                color = if (chosen || inside) colors.onSurface else colors.onSurfaceVariant)
-                            // The chosen place is underlined with a single brush stroke, like the birds in the icon.
-                            Canvas(Modifier.fillMaxWidth().padding(top = 3.dp).height(5.dp)) {
-                                if (chosen || inside) drawPath(brushStroke(Offset(0f, size.height * .7f), Offset(size.width * .3f, size.height * .05f),
-                                    Offset(size.width * .72f, size.height * .25f), Offset(size.width, size.height * .5f), size.height),
-                                    colors.primary.copy(alpha = if (chosen) 1f else .5f))
-                            }
+            @Composable fun settingsButton() = IconAction("Settings".ui(), LeafIcons.Cog, { focus.clearFocus(); keyboard?.hide(); onSettings() })
+            if (!compactShelfEditor && !typingSearch) Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (books.isEmpty()) Spacer(Modifier.weight(1f)) else {
+                    LibraryTabs(mode, browserContext, path.isNotEmpty(), Modifier.weight(1f)) { option ->
+                        if (browserContext || option != mode || path.isNotEmpty()) {
+                            haptics.play(androidView, Haptics.Kind.TOGGLE)
+                            navigate(option, emptyList())
                         }
                     }
+                    IconAction("Search books".ui(), LeafIcons.Search, { showSearch = true; requestFocus++ })
                 }
-                if (books.isNotEmpty()) IconAction("Search books".ui(), LeafIcons.Search, { showSearch = true; requestFocus++ })
-                IconAction("Settings".ui(), LeafIcons.Cog, { focus.clearFocus(); keyboard?.hide(); onSettings() })
+                settingsButton()
             }
             if (books.isNotEmpty() && path.isNotEmpty() && !browserContext && !compactShelfEditor) Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconAction(ui("Back to @1", path.dropLast(1).lastOrNull() ?: mode.label.ui()), LeafIcons.Back, { navigate(mode, path.dropLast(1)) })
                 Text(pathLabel, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f))
             }
-            if (showSearch && !compactShelfEditor) OutlinedTextField(query, { query = it; library.query = it },
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).focusRequester(searchFocus), singleLine = true,
-                leadingIcon = { Icon(LeafIcons.Search, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant) },
-                placeholder = { Text("Title, author, genre or series".ui()) }, trailingIcon = {
-                    TextButton(onClick = {
-                        if (query.isEmpty()) showSearch = false else { query = ""; library.query = ""; searchFocus.requestFocus() }
-                    }) { Text(if (query.isEmpty()) "Close".ui() else "Clear".ui()) }
-                }, shape = RoundedCornerShape(4.dp), colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedContainerColor = colors.surfaceContainerLow, focusedContainerColor = colors.surfaceContainerLow,
-                    unfocusedBorderColor = colors.outlineVariant))
-            if (problem != null) Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(18.dp))
-                .background(colors.secondaryContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Text(problem.messageText(), color = colors.onSecondaryContainer, style = MaterialTheme.typography.bodyMedium)
-                TextButton(onClick = onRepair, enabled = !busy, contentPadding = PaddingValues(0.dp)) { Text(repairLabel) }
+            if (showSearch && !compactShelfEditor) Row(Modifier.fillMaxWidth().padding(vertical = if (typingSearch) 4.dp else 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(query, { query = it; library.query = it },
+                    modifier = Modifier.weight(1f).focusRequester(searchFocus).onFocusChanged { searchFocused = it.isFocused }
+                        .semantics { contentDescription = "Title, author, genre or series".ui() }, singleLine = true,
+                    leadingIcon = if (typingSearch) null else ({ Icon(LeafIcons.Search, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant) }),
+                    placeholder = { Text("Title, author, genre or series".ui(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    trailingIcon = {
+                        TextButton(onClick = {
+                            if (query.isEmpty()) { focus.clearFocus(); keyboard?.hide(); showSearch = false }
+                            else { query = ""; library.query = ""; searchFocus.requestFocus() }
+                        }) { Text(if (query.isEmpty()) "Close".ui() else "Clear".ui()) }
+                    }, shape = RoundedCornerShape(4.dp), colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = colors.surfaceContainerLow, focusedContainerColor = colors.surfaceContainerLow,
+                        unfocusedBorderColor = colors.outlineVariant))
+                if (typingSearch) settingsButton()
             }
+            if (problem != null && books.isNotEmpty()) recovery(problem)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(50)),
                 trackColor = colors.surfaceContainerHighest)
             if (phoneStatus != null) Text(phoneStatus.messageText(), color = colors.onSurfaceVariant,
@@ -220,15 +277,23 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
             if (copyStatus != null) Text(copyStatus!!.messageText(), color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
             if (books.isEmpty()) {
-                Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                    EmptyShelf()
-                    Text("No books yet".ui(), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 24.dp))
-                    TextButton(onClick = onFind, enabled = !busy) { Text("Find EPUBs on this phone".ui()) }
-                    TextButton(onClick = onAdd, enabled = !busy) { Text("Add a folder".ui()) }
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    // Trade the illustration for recovery, leaving both import targets in place.
+                    val heading = MaterialTheme.typography.headlineSmall
+                    val introHeight = 132.dp + 24.dp + with(LocalDensity.current) { heading.lineHeight.toDp() }
+                    Box(Modifier.fillMaxWidth().height(introHeight), contentAlignment = Alignment.BottomCenter) {
+                        if (problem == null) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            EmptyShelf()
+                            Text("No books yet".ui(), style = heading, modifier = Modifier.padding(top = 24.dp))
+                        } else recovery(problem)
+                    }
+                    TextButton(onClick = onFind, enabled = !busy) { Text("Find EPUBs on this phone".ui(), textAlign = TextAlign.Center) }
+                    TextButton(onClick = onAdd, enabled = !busy) { Text("Add a folder · EPUB & PDF".ui(), textAlign = TextAlign.Center) }
                 }
             } else CollectionBrowser(library.books, library, mode, path, query, shelfView, revision, haptics, { if (!copying) onOpen(it) },
                 ::navigate, Modifier.weight(1f), onContextChange = { browserContext = it }, navigationVersion = navigationVersion, onEditingChange = { shelfEditing = it },
-                request = browserRequest)
+                request = browserRequest, typingSearch = typingSearch)
             LibraryNarrationRow(library, onOpen)
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 12.dp)) { data ->
@@ -251,7 +316,7 @@ internal fun OrganizedLibraryScreen(books: List<Book>, library: Library, style: 
             }
             settings(collection) {
                 SettingsRow(if (busy) "Finding books…".ui() else "Find EPUBs on this phone".ui(), enabled = !busy) { onCloseSettings(); onFind() }
-                SettingsRow("Add a folder".ui(), enabled = !busy) { onCloseSettings(); onAdd() }
+                SettingsRow("Add a folder · EPUB & PDF".ui(), enabled = !busy) { onCloseSettings(); onAdd() }
                 if (library.roots.isNotEmpty()) SettingsRow("Refresh folders".ui(), enabled = !busy, navigates = false) { onCloseSettings(); onRefresh() }
                 if (books.isNotEmpty()) {
                     SettingsRow("Gather books into one folder".ui(), enabled = !copying && !busy) {

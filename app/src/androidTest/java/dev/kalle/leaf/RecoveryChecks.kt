@@ -77,9 +77,52 @@ internal class RecoveryChecks(private val runner: Instrumentation) {
             runner.runOnMainSync { reader.jumpPage(2) }
             await("origin") { library.place(book.id).page==2 }
             val origin=library.place(book.id)
+            val savedStyle=library.style(book.id)
+            runner.runOnMainSync { reader.changeStyle(savedStyle.copy(textSp=28f)) }
+            await("larger preview") { library.place(book.id).pages!=origin.pages }
+            check("A size preview retains the original text anchor",library.place(book.id).offset==origin.offset)
+            runner.runOnMainSync { reader.changeStyle(savedStyle) }
+            await("original layout") { library.place(book.id).pages==origin.pages && reader.bookPages().ready }
+            check("Returning to the original size restores the page",js(reader,"leaf.snapshot()").getInt("page")==origin.page)
+
+            // Chapters hides Return. Check the actual last glyph after the strip takes space.
+            for (route in listOf("100 percent", "Final page number", "Inside last slider page")) {
+                val fullHeight = reader.height
+                val lastIndex = requireNotNull(reader.bookPages().total) - 1
+                runner.runOnMainSync { reader.onKeyDown(android.view.KeyEvent.KEYCODE_ENTER, null) }
+                tap("Chapters")
+                runner.runOnMainSync {
+                    reader.deliberateJump {
+                        when (route) {
+                            "Final page number" -> reader.jumpBookPage(lastIndex)
+                            "Inside last slider page" -> reader.jumpProgress((lastIndex + .75f) / (lastIndex + 1))
+                            else -> reader.jumpProgress(1f)
+                        }
+                    }
+                }
+                await("$route behind Chapters") { library.place(book.id).finished }
+                tap("Back to reading")
+                await("$route with Return") {
+                    reader.height < fullHeight && reader.bookPages().ready &&
+                        library.place(book.id).pages == reader.bookPages().sectionPages.last()
+                }
+                val end = js(reader, """(() => {
+                    const text = document.querySelector('#leaf-flow p:last-child').lastChild;
+                    const range = document.createRange();
+                    range.setStart(text, text.length - 1); range.setEnd(text, text.length);
+                    const r = range.getBoundingClientRect();
+                    return {visible: r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight};
+                })()""")
+                check("$route still shows the last words with Return", end.getBoolean("visible") && library.place(book.id).finished)
+                tap("Return to page 3")
+                await("$route back to original passage") {
+                    reader.height == fullHeight && reader.bookPages().ready &&
+                        library.place(book.id).let { it.chapter == origin.chapter && it.offset == origin.offset && it.page == origin.page }
+                }
+            }
             runner.runOnMainSync { reader.deliberateJump { reader.jumpChapter(1) } }
             await("chapter jump") { library.place(book.id).chapter==1 }
-            check("Deliberate jump offers a local return point",find("Return to previous passage")!=null)
+            check("Deliberate jump names its original page",find("Return to page 3")!=null)
             runner.runOnMainSync { reader.deliberateJump { reader.jumpChapter(2) } }
             await("second chapter") { library.place(book.id).chapter==2 }
             runner.runOnMainSync { reader.turn(1) }
@@ -91,7 +134,7 @@ internal class RecoveryChecks(private val runner: Instrumentation) {
             val page=js(reader,"leaf.snapshot()")
             val narration=js(reader,"leaf.narration(${origin.offset})")
             check("Return restores the logical passage after repeated jumps, page turns and font change",page.getInt("offset")<=origin.offset && narration.getInt("start")>=origin.offset)
-            check("Return is consumed once",find("Return to previous passage")==null)
+            check("Return is consumed once",find("Return to previous passage")==null && find("Return to page 3")==null)
 
             val notes=BookNotesLink.get(context,book)
             val entry=BookNotesWire.Entry("recovery-comment","Original thought",BookNotesWire.Passage(0,10,30,"A quiet passage",1,0.0))
@@ -101,13 +144,33 @@ internal class RecoveryChecks(private val runner: Instrumentation) {
             val callback=ReaderSurface::class.java.getDeclaredField("onComment").apply { isAccessible=true }
             runner.runOnMainSync { @Suppress("UNCHECKED_CAST") (callback.get(reader) as (String)->Unit)(entry.id) }
             await("comment field") { find("Passage comment")!=null }
-            fun edit(text: String) {
+            fun commentField(): AccessibilityNodeInfo {
                 var field=find("Passage comment")
                 while(field!=null && !field.isEditable) field=field.parent
-                require(field?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text) })==true)
+                return requireNotNull(field)
+            }
+            fun edit(text: String) {
+                require(commentField().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text) }))
                 runner.waitForIdleSync(); SystemClock.sleep(250)
             }
+            fun closeBounds() = Rect().also { find("Close comment")!!.getBoundsInScreen(it) }
+            SystemClock.sleep(400)
+            val closeBeforeEdit = closeBounds()
             edit("Replacement thought"); shot("comment-keyboard-undo")
+            check("Typing preserves the Close target", closeBounds() == closeBeforeEdit)
+            require(commentField().performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 1)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 4)
+            }))
+            runner.waitForIdleSync()
+            runner.runOnMainSync { reader.onKeyDown(android.view.KeyEvent.KEYCODE_ENTER, null) }
+            tap("Font")
+            check("Font panel owns input while the comment is suspended",find("Close comment")==null && find("Font for this book")!=null)
+            tap("EB Garamond")
+            check("Last face remains reachable with a draft",library.style(book.id).fontChoice=="garamond")
+            tap("Back to reading")
+            await("restored draft") { find("Replacement thought")!=null && find("Close comment")!=null }
+            check("Returning from Font restores the selection",commentField().let { it.textSelectionStart==1 && it.textSelectionEnd==4 })
             tap("Undo"); check("Comment Undo saves original text and anchor",notes.state.value.entries.first { it.id==entry.id }==entry)
             tap("Redo"); check("Comment Redo restores local replacement",notes.state.value.entries.first { it.id==entry.id }.text=="Replacement thought")
             notes.put(entry.copy(text="Newer Sir Knote text",passage=entry.passage!!.copy(bookPage=12)))
@@ -169,7 +232,7 @@ internal class RecoveryChecks(private val runner: Instrumentation) {
             await("PDF jump") { library.place(pdf.id).page==2 }
             runner.runOnMainSync { pdfReader.turn(-1) }
             await("PDF ordinary turn") { library.place(pdf.id).page==1 }
-            tap("Return to previous passage")
+            tap("Return to page 1")
             await("PDF origin") { library.place(pdf.id).page==0 }
             check("PDF return survives an intervening ordinary page turn",true)
             return passed

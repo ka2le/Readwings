@@ -106,6 +106,23 @@
     const ctx=noteCanvas.getContext('2d'); ctx.scale(dpr,dpr); ctx.fillStyle='rgba(211,171,73,.22)';
     ranges.forEach(r=>[...r.getClientRects()].forEach(b=>ctx.fillRect(b.left,b.top,b.width,b.height)));
   }
+  // Geometry only during handle drags. Build the full passage once, when an action is chosen.
+  function reportSelection() {
+    const s = window.getSelection();
+    const range = s && !s.isCollapsed && s.rangeCount ? s.getRangeAt(0) : null;
+    const rects = range && flow.contains(range.commonAncestorContainer) ?
+      [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0 &&
+        r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight) : [];
+    if (!rects.length) return window.LeafBridge.selecting(false, 0, 0, 0, false);
+    let left = innerWidth, right = 0, top = innerHeight, bottom = 0;
+    for (const r of rects) {
+      left = Math.min(left, r.left); right = Math.max(right, r.right);
+      top = Math.min(top, r.top); bottom = Math.max(bottom, r.bottom);
+    }
+    const length = s.toString().trim().replace(/\s+/g,' ').length;
+    window.LeafBridge.selecting(true, (left + right) / (2 * innerWidth), top / innerHeight,
+      bottom / innerHeight, length > 0 && length <= 160);
+  }
   function selection() {
     const selected=window.getSelection();
     if (!selected || selected.isCollapsed || !selected.rangeCount) return null;
@@ -115,7 +132,7 @@
     const fragment=before.cloneContents();
     fragment.querySelectorAll('script,style,noscript').forEach(n=>n.remove());
     const start=fragment.textContent.length, quote=r.toString();
-    return {start,end:start+quote.length,quote,page:page+1};
+    return {start,end:start+quote.length,quote,page:page+1,lowerHalf:r.getBoundingClientRect().top>height/2};
   }
   function narration(offset) {
     const nodes=textNodes(), all=nodes.map(n=>n.data).join('');
@@ -250,24 +267,32 @@
     paintSpeech();
     if(value && !value.playing) report();
   }
+  // The new page may start before the word that caused us to choose it. Keep that
+  // word through successive reflows. Navigation calls show() without an anchor.
+  let reflowAnchor = null, reflowEnd = false;
   function readingOffset() {
     const word=speechWords[speechWord];
     if(speech && word) {
       const r=word.range.getBoundingClientRect();
       if(r.right>16 && r.left<width-16 && r.bottom>16 && r.top<height-16) return word.start;
     }
-    return anchor();
+    return reflowAnchor ?? anchor();
   }
   function report() {
     window.LeafBridge.position(JSON.stringify({ offset:readingOffset(), page, pages }));
   }
-  function show(value) {
+  function show(value, retainedOffset = null) {
+    reflowAnchor = retainedOffset;
+    reflowEnd = false;
     page = Math.max(0, Math.min(pages - 1, value));
     flow.style.transform = 'translateX(' + (-page * width) + 'px)';
-    requestAnimationFrame(() => { paintNotes(); if(speech&&!speechFrame)paintSpeech(); report(); window.LeafBridge.ready(); });
+    requestAnimationFrame(() => { paintNotes(); if(speech&&!speechFrame)paintSpeech(); if(!window.getSelection().isCollapsed) reportSelection(); report(); window.LeafBridge.ready(); });
   }
   function jumpFraction(fraction) {
     show(Math.ceil(Math.max(0, Math.min(1, fraction)) * pages) - 1);
+    // The Return strip can add a page after Chapters closes. Keep the end as
+    // the destination until navigation, but report a real offset for resuming.
+    reflowEnd = fraction === 1;
   }
   async function layout(settings, offset, last, fraction) {
     busy = true;
@@ -293,14 +318,17 @@
       pages = Math.max(1, Math.ceil((flow.scrollWidth + 32 - 1) / width));
       if (fraction != null) jumpFraction(fraction);
       // Anchor the first repaginated frame to narration, before painting the resized page.
-      else show(last ? pages - 1 : pageAt(Math.max(0, speech && speechWords.length ? speechWords[speechPosition().i].start : offset)));
+      else if (last) show(pages - 1);
+      else if (speech && speechWords.length) show(pageAt(speechWords[speechPosition().i].start));
+      else if (reflowEnd) jumpFraction(1);
+      else show(pageAt(Math.max(0, offset)), Math.max(0, offset));
       busy = false;
     });
   }
-  document.addEventListener('selectionchange',()=>window.LeafBridge.selecting(!window.getSelection().isCollapsed));
+  document.addEventListener('selectionchange', reportSelection);
   window.leaf = {
     layout,
-    selection, hit, narration, followNarration,
+    selection, reportSelection, hit, narration, followNarration,
     narrationSnapshot: () => speechDebug,
     pageIndices: passages => {
       const transform=flow.style.transform;
@@ -308,7 +336,7 @@
       finally { flow.style.transform=transform; }
     },
     notes: (rows, visible) => { annotations=rows; notesVisible=visible; paintNotes(); },
-    jumpOffset: offset => show(pageAt(offset)),
+    jumpOffset: offset => show(pageAt(offset), offset),
     jumpFraction,
     turn: delta => {
       if (busy) return;

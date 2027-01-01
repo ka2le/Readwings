@@ -43,7 +43,7 @@ internal class EpubSpeechSource(context: Context,private val epub: Epub,host: Fr
     private var ready: CancellableContinuation<Unit>?=null
     private var closed=false
     private val web: WebView=publicationWeb(context,{epub},object: PublicationBridge {
-        override fun selecting(value: Boolean) {}; override fun boundary(direction: Int) {}; override fun position(raw: String) {}; override fun ready() {}
+        override fun selecting(value: Boolean, centerX: Float, top: Float, bottom: Float, short: Boolean) {}; override fun boundary(direction: Int) {}; override fun position(raw: String) {}; override fun ready() {}
     },finished={ view ->
         view.evaluateJavascript(context.assets.open("reader.js").bufferedReader().use { it.readText() }) {
             ready?.takeIf { it.isActive }?.resume(Unit); ready=null
@@ -55,13 +55,13 @@ internal class EpubSpeechSource(context: Context,private val epub: Epub,host: Fr
         while(chapter in epub.chapters.indices) {
             check(!closed) { "Book narration has closed." }
             if(current!=chapter) {
-                current=chapter
-                withTimeout(15000) { suspendCancellableCoroutine<Unit> { cont ->
+                bookReadDeadline(15000) { suspendCancellableCoroutine<Unit> { cont ->
                     ready=cont
                     web.loadUrl("https://leaf.local/"+epub.chapters[chapter].path.split('/').joinToString("/") { Uri.encode(it) })
                 } }
+                current=chapter
             }
-            val json=withTimeout(5000) { suspendCancellableCoroutine<String> { c ->
+            val json=bookReadDeadline(5000) { suspendCancellableCoroutine<String> { c ->
                 web.evaluateJavascript("window.leaf.narration($offset)") { if(c.isActive) c.resume(it) }
             } }
             val j=JSONObject(json)
@@ -76,8 +76,12 @@ internal class EpubSpeechSource(context: Context,private val epub: Epub,host: Fr
 
 internal class PdfSpeechSource(private val file: File): SpeechSource {
     private var renderer: PdfRenderer?=null
-    override suspend fun next(cursor: SpeechCursor): SpeechChunk? = withContext(Dispatchers.IO) {
-        if(Build.VERSION.SDK_INT<35) error("PDF narration needs Android 15 or newer and a PDF with selectable text.")
+    override suspend fun next(cursor: SpeechCursor): SpeechChunk? =
+        if (Build.VERSION.SDK_INT >= 35) nextPdf(cursor)
+        else error("PDF narration needs Android 15 or newer and a PDF with selectable text.")
+
+    @androidx.annotation.RequiresApi(35)
+    private suspend fun nextPdf(cursor: SpeechCursor): SpeechChunk? = withContext(Dispatchers.IO) {
         val pdf=renderer ?: PdfRenderer(ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY)).also { renderer=it }
         var number=cursor.chapter; var offset=cursor.offset
         while(number<pdf.pageCount) {
@@ -167,8 +171,13 @@ internal class Audiobook private constructor(private val context: Context) {
     private val lock=Any(); private var synth: SpeechSynthesizer?=null; private var track: AudioTrack?=null; private var trackStart=0
     private var work: Job?=null; private var serial=0; private var registered=false
     private var pending: (() -> Unit)?=null
-    private var seekSeconds=0
+    private val transport=NarrationTransport { state.value.paused }
     private var hasFocus=false
+    private var sleepVolume = 1f
+    fun sleepGain(gain: Float) = synchronized(lock) {
+        sleepVolume = gain.coerceIn(0f, 1f)
+        track?.setVolume(sleepVolume)
+    }
     internal var synthesizerFactory: ()->SpeechSynthesizer = { NativeSpeechSynthesizer(context) }
     private val noisy=object: BroadcastReceiver() { override fun onReceive(c: Context?,i: Intent?) { pause() } }
     private val attributes=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
@@ -198,14 +207,14 @@ internal class Audiobook private constructor(private val context: Context) {
         if(hasFocus || requestFocus()) {
             mutable.update { it.copy(paused=false,status=if(it.preparing) "Preparing narration…" else "Reading aloud",playback=it.playback?.copy(playing=!it.preparing)) }
             synchronized(lock) { track?.play() }
+            transport.wake()
         } else mutable.update { it.copy(status="Audio is in use. Tap Play to try again.") }
     } }
     private fun requestFocus(): Boolean {
         hasFocus=audio.requestAudioFocus(focus)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         return hasFocus
     }
-    fun seek(seconds: Int) { if(mutable.value.active) synchronized(lock) { seekSeconds+=seconds } }
-    private fun seeking()=synchronized(lock) { seekSeconds!=0 }
+    fun seek(seconds: Int) { if(mutable.value.active) transport.seek(seconds) }
     /** Keep the audible position after the transport disappears, including a stop between progress ticks. */
     private fun stoppedPlayback(): SpeechPlayback? = synchronized(lock) {
         track?.pause()
@@ -220,12 +229,13 @@ internal class Audiobook private constructor(private val context: Context) {
         val previous=mutable.value
         val last=stoppedPlayback()
         serial++; pending=null; work?.cancel()
-        synchronized(lock) { synth?.cancel(); track?.pause(); track?.flush(); seekSeconds=0 }
+        synchronized(lock) { synth?.cancel(); track?.pause(); track?.flush() }
+        transport.takeSeekSeconds()
         mutable.value=AudiobookState(bookId=previous.bookId,cursor=previous.cursor,playback=last)
         hasFocus=false; audio.abandonAudioFocusRequest(focus)
         if(registered) { context.unregisterReceiver(noisy); registered=false }
     }
-    fun start(book: Book,source: () -> SpeechSource,start: SpeechCursor) {
+    fun start(book: Book,source: () -> SpeechSource,start: SpeechCursor, onPassage: (SpeechCursor) -> Unit = {}) {
         val settings=models.state.value
         if(!settings.ready) return
         stop(); val token=serial; val previous=work
@@ -242,11 +252,11 @@ internal class Audiobook private constructor(private val context: Context) {
                         native=narrationStep(NarrationComponent.RUNTIME) { synthesizerFactory() }; synchronized(lock) { synth=native }; ensureActive()
                         narrationStep(NarrationComponent.RUNTIME) { native!!.load(settings.model!!,settings.chosenVoice!!) }
                     }
-                    runPipeline(content!!,native!!,start)
+                    runPipeline(content!!,native!!,start,onPassage)
                     if(token==serial) mutable.update { it.copy(active=false,paused=false,preparing=false,buffered=0,
                         playback=it.playback?.let { p -> p.copy(frame=p.frames,playing=false,following=false) },status="Finished reading") }
                 } catch(e: CancellationException) { throw e }
-                catch(e: Exception) { if(token==serial) { val last=stoppedPlayback(); mutable.update { it.copy(active=false,preparing=false,playback=last,problem=(e as? NarrationProblem)?.component ?: NarrationComponent.RUNTIME,error=e.message ?: "Audiobook playback failed.") } } }
+                catch(e: Exception) { if(token==serial) { val last=stoppedPlayback(); mutable.update { it.copy(active=false,paused=false,preparing=false,buffered=0,playback=last,problem=(e as? NarrationProblem)?.component ?: NarrationComponent.RUNTIME,error=e.message ?: "Audiobook playback failed.") } } }
                 catch(e: LinkageError) { if(token==serial) { val last=stoppedPlayback(); mutable.update { it.copy(active=false,preparing=false,playback=last,problem=NarrationComponent.RUNTIME,error="The ZONOS3 runtime is unavailable on this device: ${e.message}") } } }
                 finally {
                     withContext(NonCancellable) {
@@ -265,9 +275,10 @@ internal class Audiobook private constructor(private val context: Context) {
     }
     internal fun beginForeground() { pending?.also { pending=null }?.invoke() }
 
-    private suspend fun runPipeline(source: SpeechSource,native: SpeechSynthesizer,start: SpeechCursor)=coroutineScope {
+    private suspend fun runPipeline(source: SpeechSource,native: SpeechSynthesizer,start: SpeechCursor,
+        onPassage: (SpeechCursor) -> Unit)=coroutineScope {
         val timeline=NarrationTimeline(); var cursor=start; var index=0; var position=0
-        val changed=MutableStateFlow(0L)
+        val moved=MutableStateFlow(0L)
         val sourceLock=kotlinx.coroutines.sync.Mutex()
         suspend fun ensure(target: Int): Boolean {
             sourceLock.lock()
@@ -282,10 +293,12 @@ internal class Audiobook private constructor(private val context: Context) {
         }
         val producer=launch {
             while(isActive) {
+                // A seek can change the target while ensure is suspended reading the end of the book.
+                val stamp=moved.value
                 val target=(index..index+2).firstOrNull { i ->
                     i>=timeline.passages.size || timeline.passages[i].samples==null
                 }
-                if(target==null || !ensure(target)) { val stamp=changed.value; changed.first { it!=stamp }; continue }
+                if(target==null || !ensure(target)) { moved.first { it!=stamp }; continue }
                 val passage=timeline.passages[target]
                 val began=android.os.SystemClock.elapsedRealtime()
                 val samples=withContext(Dispatchers.IO) { narrationStep(NarrationComponent.RUNTIME) { native.speak(passage.chunk.text) } }
@@ -294,13 +307,14 @@ internal class Audiobook private constructor(private val context: Context) {
                 timeline.retain(index)
                 android.util.Log.i("ReadwingAudio","Prepared passage=$target audioMs=${samples.size*1000L/44100} generationMs=${android.os.SystemClock.elapsedRealtime()-began}")
                 mutable.update { it.copy(buffered=(index+1..index+2).count { i -> timeline.passages.getOrNull(i)?.samples!=null }) }
-                changed.value++
+                transport.wake()
             }
         }
         try {
             while(isActive) {
-                if(seeking()) {
-                    var remaining=position.toLong()+synchronized(lock) { (seekSeconds.toLong()*44100).also { seekSeconds=0 } }
+                val seconds=transport.takeSeekSeconds()
+                if(seconds!=0) {
+                    var remaining=position.toLong()+seconds.toLong()*44100
                     while(remaining<0 && index>0) { index--; remaining+=timeline.passages[index].frames }
                     while(ensure(index) && remaining>=timeline.passages[index].frames) {
                         if(!ensure(index+1)) { remaining=timeline.passages[index].frames-1L; break }
@@ -311,23 +325,24 @@ internal class Audiobook private constructor(private val context: Context) {
                     mutable.update { it.copy(cursor=target?.chunk?.start,playback=target?.let { p ->
                         SpeechPlayback(p.chunk,position.coerceAtMost(p.frames),p.frames,models.state.value.speed,false)
                     }) }
-                    changed.value++
+                    moved.value++
                 }
-                if(!ensure(index)) break
+                val available=ensure(index)
+                if(transport.seeking) continue
+                if(!available) break
                 val passage=timeline.passages[index]
                 val samples=passage.samples
                 if(samples==null) {
                     mutable.update { it.copy(preparing=true,playback=it.playback?.copy(playing=false),status=if(it.paused) "Paused" else "Preparing narration…") }
-                    // A seek can redirect the producer even while a missing passage is being generated.
-                    delay(40); continue
                 }
-                if(state.value.paused) { delay(40); continue }
+                if(samples==null || state.value.paused) { transport.awaitPlayback(passage); continue }
                 position=position.coerceAtMost(samples.lastIndex)
                 mutable.update { it.copy(cursor=passage.chunk.start,preparing=false,status="Reading aloud",
                     playback=SpeechPlayback(passage.chunk,position,samples.size,models.state.value.speed,true)) }
+                onPassage(passage.chunk.start)
                 position=narrationStep(NarrationComponent.AUDIO) { play(samples,position,passage.chunk) }
-                if(seeking()) continue
-                index++; position=0; timeline.retain(index.coerceAtMost(timeline.passages.size)); changed.value++
+                if(transport.seeking) continue
+                index++; position=0; timeline.retain(index.coerceAtMost(timeline.passages.size)); moved.value++
             }
         } finally { producer.cancelAndJoin() }
     }
@@ -337,12 +352,12 @@ internal class Audiobook private constructor(private val context: Context) {
         val player=AudioTrack.Builder().setAudioAttributes(attributes).setAudioFormat(AudioFormat.Builder().setSampleRate(44100)
             .setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setBufferSizeInBytes(buffer).setTransferMode(AudioTrack.MODE_STREAM).build()
-        synchronized(lock) { track=player; trackStart=start }
+        synchronized(lock) { player.setVolume(sleepVolume); track=player; trackStart=start }
         fun head()=(start+player.playbackHeadPosition.toLong().and(0xffffffffL)).coerceAtMost(samples.size.toLong()).toInt()
         try {
             var offset=start; var speed=0f; var reported=0L
-            while(isActive && !seeking()) {
-                if(state.value.paused) { delay(25); continue }
+            while(isActive && !transport.seeking) {
+                if(state.value.paused) { transport.awaitPlayback(); continue }
                 val desired=models.state.value.speed
                 if(desired!=speed) { player.playbackParams=PlaybackParams().setSpeed(desired).setPitch(1f); speed=desired }
                 synchronized(lock) { if(!state.value.paused && player.playState!=AudioTrack.PLAYSTATE_PLAYING) player.play() }

@@ -21,6 +21,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -51,9 +53,21 @@ internal fun BookNotesConnection(link: BookNotesLink, state: BookNotesState) {
         }
     }
     state.error?.let { message ->
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Text(message.messageText(),Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
-            TextButton(onClick=link::refresh) { Text("Retry".ui()) }
+        var expanded by remember(link, state.localOnly) { mutableStateOf(false) }
+        if (state.localOnly) {
+            Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }
+                .semantics { stateDescription = if (expanded) "Expanded".ui() else "Collapsed".ui() }
+                .heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (state.entries.isEmpty()) "On this device".ui() else "Saved here".ui(),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(if (expanded) LeafIcons.Collapse else LeafIcons.Expand, null, Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (!state.localOnly || expanded) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(message.messageText(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                color = if (state.localOnly) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+            TextButton(onClick = link::retry) { Text("Retry".ui()) }
         }
     }
 }
@@ -61,14 +75,20 @@ internal fun BookNotesConnection(link: BookNotesLink, state: BookNotesState) {
 /** The same direct row editing used by Books to get, without detached form chrome. */
 @Composable
 private fun CommentField(value: String, change: (String, String) -> Unit, label: String,
-    modifier: Modifier = Modifier, minLines: Int = 1) {
-    var field by remember { mutableStateOf(TextFieldValue(value)) }
+    modifier: Modifier = Modifier, minLines: Int = 1,
+    initialSelection: TextRange = TextRange.Zero, onSelection: (TextRange) -> Unit = {}) {
+    var field by remember { mutableStateOf(TextFieldValue(value, initialSelection)) }
     if (field.text != value) field = TextFieldValue(value, TextRange(field.selection.start.coerceAtMost(value.length), field.selection.end.coerceAtMost(value.length)))
     val bring = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     var active by remember { mutableStateOf(false) }
-    BasicTextField(field, { val before=field.text; field = it; change(before,it.text) }, modifier.fillMaxWidth()
+    BasicTextField(field, {
+        val before = field.text
+        field = it
+        onSelection(it.selection)
+        change(before,it.text)
+    }, modifier.fillMaxWidth()
         .bringIntoViewRequester(bring).onFocusChanged { active=it.isFocused }.padding(vertical = 8.dp).semantics { contentDescription = label },
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
         cursorBrush = SolidColor(colors.primary), minLines = minLines,
@@ -115,7 +135,7 @@ internal fun BookNotesPanel(link: BookNotesLink, state: BookNotesState,
         }
         return
     }
-    if (state.entries.isEmpty()) Text("Hold text in the book, then choose Add note.".ui(),
+    if (state.entries.isEmpty()) Text("Hold text in the book, then choose Comment.".ui(),
         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(vertical = 12.dp))
     state.entries.forEach { entry ->
@@ -147,23 +167,33 @@ internal fun BookNotesPanel(link: BookNotesLink, state: BookNotesState,
 /** A passage's comment stays beside the reading page, and every keystroke is retained. */
 @Composable
 internal fun PassageComment(entry: BookNotesWire.Entry, link: BookNotesLink, state: BookNotesState, focus: Boolean,
+    initialSelection: TextRange, onSelection: (TextRange) -> Unit,
     onDelete: ((BookNotesWire.Entry) -> Unit)? = null, close: () -> Unit) {
     val requester=remember(entry.id) { FocusRequester() }
     var options by remember(entry.id) { mutableStateOf(false) }
     val keyboard=LocalSoftwareKeyboardController.current
     LaunchedEffect(entry.id) { if(focus) { requester.requestFocus(); keyboard?.show() } }
-    Column(Modifier.fillMaxWidth().heightIn(max=310.dp).verticalScroll(rememberScrollState()).padding(12.dp)) {
-        BookNotesConnection(link,state)
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top) {
-            IconAction("Open book note in Sir Knote".ui(),LeafIcons.Note,{ link.open(entry.id) })
-            Column(Modifier.weight(1f)) {
-                entry.passage?.let {
-                    Text("${it.pageNumber?.toString() ?: "…"}  ·  ${"%.1f%%".format(AppLanguage.locale,it.percent)}",style=MaterialTheme.typography.labelMedium,
-                        color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("“${it.quote}”",fontStyle=FontStyle.Italic,style=MaterialTheme.typography.bodySmall,
-                        color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(top=4.dp))
+    Column(Modifier.fillMaxWidth().heightIn(max=310.dp).padding(horizontal=12.dp, vertical=8.dp)) {
+        Column(Modifier.weight(1f, fill=false).verticalScroll(rememberScrollState())) {
+            BookNotesConnection(link,state)
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top) {
+                IconAction("Open book note in Sir Knote".ui(),LeafIcons.Note,{ link.open(entry.id) })
+                Column(Modifier.weight(1f)) {
+                    entry.passage?.let {
+                        Text("${it.pageNumber?.toString() ?: "…"}  ·  ${"%.1f%%".format(AppLanguage.locale,it.percent)}",style=MaterialTheme.typography.labelMedium,
+                            color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("“${it.quote}”",fontStyle=FontStyle.Italic,style=MaterialTheme.typography.bodySmall,
+                            color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(top=4.dp))
+                    }
                 }
             }
+            CommentField(entry.text,{ before, after -> link.editText(entry.id, before, after) },"Passage comment".ui(),
+                modifier=Modifier.fillMaxWidth().focusRequester(requester),minLines=2,
+                initialSelection=initialSelection,onSelection=onSelection)
+        }
+        // Keep Close anchored above the keyboard even when history appears or the text scrolls.
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Bottom) {
+            Box(Modifier.weight(1f)) { CommentHistoryActions(entry, link, Arrangement.Start) }
             Box {
                 IconAction("Comment options".ui(), LeafIcons.More, { options = true })
                 DropdownMenu(options, { options = false }) {
@@ -175,9 +205,6 @@ internal fun PassageComment(entry: BookNotesWire.Entry, link: BookNotesLink, sta
             }
             IconAction("Close comment".ui(),LeafIcons.Close,close)
         }
-        CommentHistoryActions(entry, link)
-        CommentField(entry.text,{ before, after -> link.editText(entry.id, before, after) },"Passage comment".ui(),
-            modifier=Modifier.fillMaxWidth().focusRequester(requester),minLines=2)
     }
 }
 
@@ -204,9 +231,9 @@ internal fun BookNotesOverview(book: Book, dismiss: () -> Unit) {
 }
 
 @Composable
-private fun CommentHistoryActions(entry: BookNotesWire.Entry, link: BookNotesLink) {
+private fun CommentHistoryActions(entry: BookNotesWire.Entry, link: BookNotesLink, alignment: Arrangement.Horizontal = Arrangement.End) {
     val undo=link.canUndo(entry.id); val redo=link.canRedo(entry.id)
-    if(undo || redo) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
+    if(undo || redo) FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=alignment) {
         if(undo) TextButton(onClick={ link.undoText(entry.id) }) { Text("Undo".ui()) }
         if(redo) TextButton(onClick={ link.redoText(entry.id) }) { Text("Redo".ui()) }
     }

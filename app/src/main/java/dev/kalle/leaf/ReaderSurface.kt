@@ -1,6 +1,9 @@
 package dev.kalle.leaf
 
 import android.animation.Animator
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
@@ -34,7 +37,9 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     private val onNarrate: (Int,Int) -> Unit = { _,_ -> },
     private val onBookPages: () -> Unit = {},
     private val onNavigate: () -> Unit = {},
-    private val onReturnPoint: (Boolean) -> Unit = {}) : FrameLayout(context) {
+    private val onReturnPoint: (Boolean) -> Unit = {},
+    private val onBlund: (Int,Int) -> Unit = { _,_ -> },
+    private val onDefine: (String,Boolean) -> Unit = { _,_ -> }) : FrameLayout(context) {
     private val job = SupervisorJob()
     private val scope = CoroutineScope(job + Dispatchers.Main.immediate)
     private var style = library.style(book.id)
@@ -42,22 +47,39 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     private var epub: Epub? = null
     private var pageIndex: EpubPageIndex? = null
     private var pendingBookPage: Int? = null
-    private var returnPoint: Place? = null
+    private data class ReturnPoint(val place: Place, val width: Int, val height: Int, val style: ReadingStyle)
+    private var returnPoint: ReturnPoint? = null
     /** Only explicit contents/page/progress UI calls this; ordinary turns and speech do not. */
     internal fun deliberateJump(jump: () -> Unit) {
         if(!loaded || disposed || awaiting) return
-        if(returnPoint==null) { returnPoint=place; onReturnPoint(true) }
+        if(returnPoint==null) { returnPoint=ReturnPoint(place, width, height, style); onReturnPoint(true) }
         jump()
+    }
+    /** The temporary return strip goes away when tapped. Compare the full destination viewport. */
+    internal fun returnPage(viewportWidth: Int, viewportHeight: Int, destinationStyle: ReadingStyle): Int? {
+        val origin = returnPoint ?: return null
+        if (book.format == "pdf") return origin.place.page + 1
+        return origin.place.bookPage?.takeIf {
+            origin.width == viewportWidth && origin.height == viewportHeight &&
+                origin.style.textSp == destinationStyle.textSp && origin.style.fontChoice == destinationStyle.fontChoice
+        }
     }
     internal fun dismissReturnPoint() { returnPoint=null; onReturnPoint(false) }
     internal fun returnToOrigin() {
-        val origin=returnPoint ?: return
+        val origin=returnPoint?.place ?: return
         if(!loaded || disposed) return
         dismissReturnPoint()
         // EPUB offsets identify text, so a changed font/viewport cannot stale the destination.
         jumpTo(BookNotesWire.Passage(origin.chapter,origin.offset,origin.offset,"",origin.page+1,0.0))
     }
     private var pdf: PdfRenderer? = null
+    internal var pdfJumpPanelOpen = false
+        set(value) {
+            // Return changes place synchronously before closing the panel. If a
+            // render is still outstanding, it will save with the new visibility.
+            if (field && !value && place.finished) library.revealPdfEnd(book.id)
+            field = value
+        }
     private var pdfImage: Bitmap? = null
     private var web: WebView? = null
     private var image: ImageView? = null
@@ -66,8 +88,13 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     private val pdfHold=Runnable {
         if(android.os.Build.VERSION.SDK_INT>=35 && !dragged && !pinched && book.format=="pdf" && pdfNotes!=null) { pdfHeld=true; pdfNotes?.begin(touchX,touchY) }
     }
-    private var nativeSelecting = false
+    internal var selectionAnchor by mutableStateOf<SelectionAnchor?>(null)
+        private set
+    private var pendingAction = false
+    private val nativeSelecting get() = selectionMode != null || selectionAnchor != null
+    private var selectionTouch = false
     private var selectionMode: ActionMode? = null
+    internal var pageKeysEnabled = false
     private var noteRows: List<BookNotesWire.Entry> = emptyList()
     private var notesVisible = true
     private var loaded = false
@@ -144,7 +171,7 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
         setBackgroundColor(palette.paper)
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         updateLanguage()
-        isFocusable = true
+        isFocusableInTouchMode = true
         scope.launch {
             try {
                 if (book.format == "epub") {
@@ -165,7 +192,7 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
                     image = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
                     addView(image, LayoutParams(-1, -1))
                     if(android.os.Build.VERSION.SDK_INT>=35) {
-                        pdfNotes=PdfNotesLayer(context,pdf!!,scope,onSelection,onComment,onNarrate)
+                        pdfNotes=PdfNotesLayer(context,pdf!!,scope) { selectionAnchor = it }
                         addView(pdfNotes,LayoutParams(-1,-1))
                     }
                     post { renderPdf() }
@@ -175,7 +202,7 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
                 accessDenied = (book.phoneDiscovered && !PhoneDiscovery.hasAccess(context)) ||
                     generateSequence<Throwable>(e) { it.cause }.any { it is SecurityException }
                 onProblem(if (book.phoneDiscovered && accessDenied) ui("Allow All files access to reopen @1.", book.title)
-                    else e.message ?: "This book could not be opened.".ui())
+                    else bookOpenMessage(book.format, e))
             }
         }
     }
@@ -185,46 +212,82 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     @Suppress("DEPRECATION")
     override fun startActionModeForChild(originalView: View, callback: ActionMode.Callback): ActionMode? =
         super.startActionModeForChild(originalView, if(book.format=="epub") selectionCallback(callback) else callback)
-    private fun selectionCallback(callback: ActionMode.Callback): ActionMode.Callback2 {
-        return object : ActionMode.Callback2() {
-                    private fun trim(menu: Menu) {
-                        for(i in menu.size()-1 downTo 0) if(menu.getItem(i).itemId !in setOf(0x4c454147,0x4c454148,android.R.id.textAssist)) menu.removeItem(menu.getItem(i).itemId)
-                        if(menu.findItem(android.R.id.textAssist)==null) menu.add(Menu.NONE,android.R.id.textAssist,0,"Add note".ui())
-                            .setIcon(R.drawable.ic_note).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                        if(menu.findItem(0x4c454147)==null) menu.add(Menu.NONE,0x4c454147,1,"Copy".ui())
-                            .setIcon(R.drawable.ic_copy).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                        if(menu.findItem(0x4c454148)==null) menu.add(Menu.NONE,0x4c454148,2,"Read aloud from here".ui())
-                            .setIcon(R.drawable.ic_audio).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                    }
-                    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                        val ok=callback.onCreateActionMode(mode,menu)
-                        if(ok) { nativeSelecting=true; selectionMode=mode; trim(menu) }
-                        return ok
-                    }
-                    override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean { callback.onPrepareActionMode(mode,menu); trim(menu); return true }
-                    override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                        if(item.itemId !in setOf(android.R.id.textAssist,0x4c454147,0x4c454148)) return callback.onActionItemClicked(mode,item)
-                        web?.evaluateJavascript("window.leaf.selection()") { raw ->
-                            if(raw != "null") runCatching {
-                                val j=JSONObject(raw)
-                                j.put("chapter",place.chapter).put("percent",place.fraction.toDouble()*100)
-                                    .put("bookPage",pageIndex?.state?.page(place.chapter,j.getInt("page")-1) ?: JSONObject.NULL)
-                                if(item.itemId==0x4c454148) post { onNarrate(place.chapter,j.getInt("start")) }
-                                else if(item.itemId==android.R.id.textAssist) post { web?.clearFocus(); onSelection(j.toString()) }
-                                else context.getSystemService(android.content.ClipboardManager::class.java)
-                                    .setPrimaryClip(android.content.ClipData.newPlainText(book.title,j.getString("quote")))
-                            }
-                            web?.evaluateJavascript("window.getSelection().removeAllRanges()",null)
-                            nativeSelecting=false
-                            mode.finish()
-                        }
-                        return true
-                    }
-                    override fun onDestroyActionMode(mode: ActionMode) { nativeSelecting=false; selectionMode=null; callback.onDestroyActionMode(mode) }
-                    override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
-                        if(callback is ActionMode.Callback2) callback.onGetContentRect(mode,view,outRect) else super.onGetContentRect(mode,view,outRect)
-                    }
-                }
+    // WebView still owns the Android handles, magnifier and selection lifecycle.
+    // Leave its floating menu empty so only the reader's actions are drawn.
+    private fun selectionCallback(callback: ActionMode.Callback) = object : ActionMode.Callback2() {
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+            if (!callback.onCreateActionMode(mode, menu)) return false
+            selectionMode = mode
+            // Chromium can replace the action mode after dragging a handle even
+            // when the DOM selection hasn't changed since the last move.
+            web?.evaluateJavascript("window.leaf?.reportSelection()", null)
+            menu.clear()
+            return true
+        }
+
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+            callback.onPrepareActionMode(mode, menu)
+            menu.clear()
+            return true
+        }
+
+        override fun onActionItemClicked(mode: ActionMode, item: MenuItem) = callback.onActionItemClicked(mode, item)
+
+        override fun onDestroyActionMode(mode: ActionMode) {
+            // The DOM selection, not the lifetime of the floating toolbar, owns the anchor.
+            if (mode === selectionMode) selectionMode = null
+            callback.onDestroyActionMode(mode)
+        }
+
+        override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+            if (callback is ActionMode.Callback2) callback.onGetContentRect(mode, view, outRect)
+            else super.onGetContentRect(mode, view, outRect)
+        }
+    }
+
+    internal fun dismissSelection() {
+        selectionAnchor = null
+        if (android.os.Build.VERSION.SDK_INT >= 35) pdfNotes?.clearSelection()
+        web?.evaluateJavascript("window.getSelection().removeAllRanges()", null)
+        selectionMode?.finish()
+    }
+
+    internal fun selectAction(action: SelectionAction) {
+        val anchor = selectionAnchor ?: return
+        if (disposed || pendingAction) return
+        if (book.format == "pdf") {
+            if (android.os.Build.VERSION.SDK_INT >= 35) pdfNotes?.passage()?.let { performAction(action, it, anchor) }
+            return
+        }
+        val browser = web ?: return
+        val chapter = place.chapter
+        pendingAction = true
+        browser.evaluateJavascript("window.leaf && window.leaf.selection()") { raw ->
+            pendingAction = false
+            if (disposed || chapter != place.chapter || selectionAnchor != anchor) return@evaluateJavascript
+            val passage = runCatching {
+                val j = JSONObject(raw)
+                j.put("chapter", chapter).put("percent", place.fraction.toDouble()*100)
+                    .put("bookPage", pageIndex?.state?.page(chapter, j.getInt("page")-1) ?: JSONObject.NULL)
+                BookNotesWire.passage(j)
+            }.getOrNull()
+            if (passage == null) dismissSelection() else performAction(action, passage, anchor)
+        }
+    }
+
+    private fun performAction(action: SelectionAction, passage: BookNotesWire.Passage, anchor: SelectionAnchor) {
+        if (action == SelectionAction.DEFINE || action == SelectionAction.SEARCH) {
+            if (!context.lookup(action, passage.quote, anchor.top > .5f, onDefine)) return
+        }
+        dismissSelection()
+        when (action) {
+            SelectionAction.BLUND -> onBlund(passage.chapter, passage.start)
+            SelectionAction.NARRATE -> onNarrate(passage.chapter, passage.start)
+            SelectionAction.NOTE -> { web?.clearFocus(); onSelection(passage.json().toString()) }
+            SelectionAction.COPY -> context.getSystemService(android.content.ClipboardManager::class.java)
+                .setPrimaryClip(android.content.ClipData.newPlainText(book.title, passage.quote))
+            SelectionAction.DEFINE, SelectionAction.SEARCH -> Unit
+        }
     }
 
     private fun createWeb() {
@@ -259,6 +322,13 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     internal fun retryBookPages() { pageIndex?.retry() }
     internal fun jumpBookPage(index: Int) {
         if(book.format=="pdf") { jumpPage(index); return }
+        // A tap just inside the slider endpoint also resolves to the last
+        // page. Carry that destination through the resize when Return appears.
+        if (index + 1 == pageIndex?.state?.total) {
+            leaveStoppedSpeech()
+            jumpBySection(1f)
+            return
+        }
         val target=pageIndex?.state?.destination(index) ?: return
         if(target.first==place.chapter && loaded) jumpPage(target.second)
         else { pendingBookPage=target.second; jumpChapter(target.first) }
@@ -276,7 +346,12 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     }
 
     private inner class Bridge : PublicationBridge {
-        @JavascriptInterface override fun selecting(value: Boolean) { post { if(!disposed) nativeSelecting=value } }
+        @JavascriptInterface override fun selecting(value: Boolean, centerX: Float, top: Float, bottom: Float, short: Boolean) {
+            post {
+                if (disposed) return@post
+                selectionAnchor = if (value) SelectionAnchor(centerX, top, bottom, short) else null
+            }
+        }
         @JavascriptInterface override fun position(raw: String) { post {
             if (disposed) return@post
             runCatching {
@@ -338,11 +413,14 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     }
     internal fun jumpTo(passage: BookNotesWire.Passage) {
         leaveStoppedSpeech()
-        selectionMode?.finish(); cancelTurn(); awaiting=false; moved=0
+        dismissSelection(); cancelTurn(); awaiting=false; moved=0
         if(book.format=="pdf") { jumpPdf(passage.page-1); return }
         if(passage.chapter !in (epub?.chapters?.indices ?: IntRange.EMPTY)) return
-        if(passage.chapter==place.chapter && loaded) web?.evaluateJavascript("window.leaf.jumpOffset(${passage.start})",null)
-        else { place=place.copy(chapter=passage.chapter,offset=passage.start); pendingLast=false; loadChapter() }
+        val sameChapter = passage.chapter == place.chapter && loaded
+        // The return strip can disappear and resize the page before the JS bridge reports back.
+        place = place.copy(chapter = passage.chapter, offset = passage.start)
+        if (sameChapter) web?.evaluateJavascript("window.leaf.jumpOffset(${passage.start})",null)
+        else { pendingLast=false; loadChapter() }
     }
     internal fun speechStart() = SpeechCursor(if(book.format=="pdf") place.page else place.chapter,if(book.format=="pdf") 0 else place.offset)
     internal fun speechSource(): SpeechSource {
@@ -416,12 +494,17 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
         leaveStoppedSpeech()
         val value = fraction.coerceIn(0f, 1f)
         if (book.format == "pdf") {
-            jumpPdf((ceil(value * (pdf?.pageCount ?: return)).toInt() - 1).coerceAtLeast(0))
+            jumpPdf(progressPageIndex(value, pdf?.pageCount ?: return))
             return
         }
         pageIndex?.state?.total?.let { total ->
-            jumpBookPage((ceil(value*total).toInt()-1).coerceAtLeast(0)); return
+            if (total == 1 && value < 1f) jumpPage(0)
+            else jumpBookPage(progressPageIndex(value, total))
+            return
         }
+        jumpBySection(value)
+    }
+    private fun jumpBySection(value: Float) {
         val count = epub?.chapters?.size ?: return
         val position = value * count
         val chapter = position.toInt().coerceAtMost(count - 1)
@@ -654,7 +737,8 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
                 loaded = true
                 if(applySpeech()) return@launch
                 place = place.copy(started = true)
-                library.savePlace(book.id, place); onPlace(place); onLoaded(); underlyingReady()
+                library.savePlace(book.id, place, previewPdfEnd = pdfJumpPanelOpen)
+                onPlace(place); onLoaded(); underlyingReady()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { awaiting = false; moved = 0; cancelTurn(); onProblem("${book.title}: ${e.message ?: "Could not render this PDF page.".ui()}") }
         }
@@ -680,8 +764,13 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if(android.os.Build.VERSION.SDK_INT>=35 && pdfNotes?.selecting==true) return pdfNotes!!.touch(event)
-        if(nativeSelecting) return super.dispatchTouchEvent(event)
+        if(android.os.Build.VERSION.SDK_INT>=35 && pdfNotes?.selecting==true) {
+            pdfHeld = true
+            return pdfNotes!!.touch(event)
+        }
+        if (pdfHeld && event.actionMasked != MotionEvent.ACTION_DOWN) return true
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) selectionTouch = nativeSelecting
+        if (nativeSelecting || selectionTouch) return super.dispatchTouchEvent(event)
         scaleDetector.onTouchEvent(event)
         if(event.actionMasked==MotionEvent.ACTION_POINTER_DOWN) {
             brightnessSwipe = null
@@ -730,6 +819,8 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
                 lastY = event.y
             }
             MotionEvent.ACTION_UP -> {
+                // Keep the reading surface in the key dispatch path after a touch turn.
+                if (dragged && canUsePageKeys() && !hasFocus()) requestFocus()
                 if (brightnessDrag && !pinched) {
                     sampleBrightness(event)
                     brightnessSwipe?.let { changeStyle(style.copy(brightness = it.brightness)) }
@@ -780,11 +871,34 @@ class ReaderSurface(context: Context, val book: Book, private val library: Libra
     }
 
     override fun performClick(): Boolean { super.performClick(); return true }
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean = when (keyCode) {
-        KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_SPACE -> { turn(1); true }
-        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_PAGE_UP -> { turn(-1); true }
-        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> { onTap(width / density / 2, height / density / 2); true }
-        else -> super.onKeyDown(keyCode, event)
+    private fun canUsePageKeys() = pageKeysEnabled && loaded && !disposed && !nativeSelecting &&
+        web?.onCheckIsTextEditor() != true
+
+    // Android can consume the first navigation key to leave touch mode. Handle plain page
+    // keys on the focused book before that transition, never on a field or control panel.
+    override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
+        if ((event.keyCode == KeyEvent.KEYCODE_PAGE_UP || event.keyCode == KeyEvent.KEYCODE_PAGE_DOWN) &&
+            event.hasNoModifiers() && canUsePageKeys()) {
+            if (event.action == KeyEvent.ACTION_DOWN) turn(if (event.keyCode == KeyEvent.KEYCODE_PAGE_DOWN) 1 else -1)
+            return true
+        }
+        return super.dispatchKeyEventPreIme(event)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (selectionAnchor != null) {
+            if (keyCode == KeyEvent.KEYCODE_ESCAPE) { dismissSelection(); return true }
+            return super.onKeyDown(keyCode, event)
+        }
+        return when (keyCode) {
+            KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_PAGE_UP ->
+                if (canUsePageKeys() && event?.hasNoModifiers() != false) { turn(if (keyCode == KeyEvent.KEYCODE_PAGE_DOWN) 1 else -1); true }
+                else super.onKeyDown(keyCode, event)
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_SPACE -> { turn(1); true }
+            KeyEvent.KEYCODE_DPAD_LEFT -> { turn(-1); true }
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> { onTap(width / density / 2, height / density / 2); true }
+            else -> super.onKeyDown(keyCode, event)
+        }
     }
 
     fun dispose() {

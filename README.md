@@ -8,7 +8,7 @@
     &nbsp;·&nbsp;
     <a href="https://github.com/ka2le/Readwings/releases">Release notes</a>
     &nbsp;·&nbsp;
-    <a href="docs/USER_GUIDE.md">User guide</a>
+    <a href="docs/USER_GUIDE.md">User guide</a> &nbsp;·&nbsp; <a href="https://ka2le.github.io/Readwings/">Read in the browser</a>
   </p>
   <p>
     <img alt="Android 9 or newer" src="https://img.shields.io/badge/Android-9%2B-72947c">
@@ -28,7 +28,8 @@ The installed app currently appears as **Readwing**. This GitHub project is **Re
 - **Make yourself comfortable.** Day and night modes, fullscreen reading, pinch-to-resize text, brightness gestures, and bundled Literata and EB Garamond fonts.
 - **Turn pages your way.** Instant, slide, hinge, side fold, and corner curl, with adjustable animation timing and optional haptics.
 - **Put your collection in order.** Folder and tag shelves, series and author views, favourites, pins, read status, possible duplicates, and organization import/export.
-- **Find your place.** Chapters, whole-book EPUB page counts, percentage jumps, and saved positions for each book.
+- **Find your place.** The reading wheel and library show the current page out of the whole book. Navigate by chapter, page or percentage.
+- **Look up a word.** Hold a word and choose **Define** for an offline Gemma explanation or **Search** to send the selection to Android’s web search app.
 - **Listen locally.** Optional ZONOS3 speech synthesis runs on your device, with word-following highlights, speed controls, background playback, and lock-screen controls.
 - **Keep your thoughts nearby.** Highlight passages, add book notes, and maintain a Books to get checklist, with an optional local connection to [Sir Knote](https://github.com/ka2le/SirKnote).
 
@@ -48,7 +49,7 @@ The installed app currently appears as **Readwing**. This GitHub project is **Re
 2. Open it and allow installation from your browser or file manager if Android asks.
 3. Launch **Readwing**, then choose **Find EPUBs on this phone** or open **Settings → Add a folder** for EPUBs and PDFs.
 
-**Requires Android 9 or newer.** The APK includes ARM64 support for modern phones and x86_64 support for compatible devices and emulators. It does not include 32-bit ARM support. Books and speech models are separate from the APK.
+**Requires Android 9 or newer.** The APK includes ARM64 support for modern phones and x86_64 support for compatible devices and emulators. It does not include 32-bit ARM support. Books, speech models and Gemma weights are separate from the APK.
 
 For an update, install the new APK over the existing app. Official builds retain the same package and signing identity so the existing library and reading positions can be kept.
 
@@ -58,11 +59,19 @@ Every release includes a `SHA256SUMS.txt` file. On Windows, check your download 
 Get-FileHash ./Readwings.apk -Algorithm SHA256
 ```
 
+### Optional offline definitions
+
+Choose **Define** on a selection or open **Settings → Reading → Gemma definitions**. Select the local model folder used by Sir Knote or LEGO Robot, open a Gemma `.litertlm` file, or choose a folder and download Gemma 4 E2B (2.59 GB). Readwing needs its own folder or file permission and remembers its own selection. Weights stay in place. Definitions use the app language. PDF selection requires Android 15+ and embedded text.
+
 ### Optional offline read aloud
 
-In **Settings → Audiobook**, choose a model folder, then **Download ZONOS3-Mini**. The first download needs internet access and about **1.12 GB** of storage. Select a model and voice, open a book, and choose **Read aloud** from the reading wheel. You can also select text and choose **Read aloud from here**.
+In **Settings → Audiobook**, choose a model folder, then **Download ZONOS3-Mini**. The first download needs internet access and about **1.12 GB** of storage. Select a model and voice, open a book, and choose **Read aloud** from the reading wheel. To start at a particular word, hold it and tap **Read**.
 
 After downloading the model, speech generation works offline inside the app. Speed and buffering depend on your device. PDF narration and PDF text selection require **Android 15+** and a selectable text layer.
+
+### Sleep timer with Blund
+
+Choose **Open in Blund** from a book’s menu or from Settings in the reader to listen with Blund’s sleep timer and motion controls. To start at a particular passage, hold a word and tap **Blund**. Readwings handles the book, position, model, voice and speech generation. Blund can also start the current book from its Readwings row. The two apps check each other’s signing certificates and share playback controls and the title locally.
 
 ### Notes with Sir Knote
 
@@ -70,7 +79,7 @@ With compatible, officially signed versions of both apps installed, book notes a
 
 ## Privacy and permissions
 
-Reading works offline. Publication scripts and external network requests from EPUBs are blocked. Internet access is used for the optional speech-model download.
+Reading works offline. Publication scripts and external network requests from EPUBs are blocked. Optional speech and Gemma downloads use the internet. **Define** runs locally. Only an explicit **Search** sends selected text to the device’s web search app.
 
 - **Folder access** lets you select the book and model folders the app can use.
 - **All files access** is requested for phone-wide EPUB discovery. You can use selected folders instead.
@@ -111,6 +120,8 @@ Keep your signing key private and retain it for future updates. A self-built APK
 
 ## Documentation and checks
 
+Use the [code map](CODE_MAP.md) to find Android, native audio, test and [web reader](web/README.md) sources. For routine Android changes, run `.\gradlew.bat :app:testDebugUnitTest` on Windows with the JDK and SDK configured above. Use a dedicated emulator for larger changes that require device tests.
+
 - [User guide](docs/USER_GUIDE.md): shelves, gestures, reading controls, organization, and narration.
 - [Book notes](BOOK_NOTES.md): passage anchors and the Sir Knote connection.
 - [Verification record](VERIFICATION.md): recorded device checks, regressions, and known limits.
@@ -123,9 +134,3 @@ Supports unencrypted, reflowable EPUBs and ordinary PDFs. DRM, faithful fixed-la
 ## Credits
 
 Local speech uses [Zyphra's ZONOS3-Mini](https://github.com/Zyphra/zonos3-mini) and [ggml](https://github.com/ggml-org/ggml). Reading fonts include Literata and EB Garamond. Third-party components retain their own licenses in [`third_party/`](third_party/) and [`app/src/main/assets/licenses/`](app/src/main/assets/licenses/). Speech weights and voices are downloaded separately from the upstream model distribution.
-
-## Latest update — 4 December 2026
-
-Readwings **0.6.1 (10)** packages the current Android features as a non-debuggable release build, signed with the existing app certificate. Includes model-folder repair, comment Undo/Redo, the reading return point and library narration controls.
-
-[Download the latest APK](https://github.com/ka2le/Readwings/releases/latest/download/Readwings.apk) · [Changes and verification](docs/RELEASE-2026-12-04.md)

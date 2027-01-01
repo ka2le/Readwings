@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -24,6 +25,7 @@ class ReaderChecks : Instrumentation() {
     private var nativeAudio=false
     private var audioPlayback=false
     private var audioBuffer=false
+    private var blund=false
     private var passed = 0
     private var preview = false
     private var collection = false
@@ -36,6 +38,7 @@ class ReaderChecks : Instrumentation() {
     private var wholeBookPages = false
     private var prioryPages = false
     private var bookNotesGallery = false
+    private var wordActions = false
     private var pdfBookNotes = false
     private var bookNotes = false
     private var booksLink = false
@@ -44,6 +47,7 @@ class ReaderChecks : Instrumentation() {
     private var strictContinuity = false
     override fun onCreate(arguments: Bundle?) {
         recovery=arguments?.getString("recovery")=="true"
+        blund=arguments?.getString("blund")=="true"
         audioBuffer=arguments?.getString("audioBuffer")=="true"
         audioPlayback=arguments?.getString("audioPlayback")=="true"
         strictContinuity=arguments?.getString("strictContinuity")=="true"
@@ -52,6 +56,7 @@ class ReaderChecks : Instrumentation() {
         wholeBookPages = arguments?.getString("wholeBookPages") == "true"
         prioryPages = arguments?.getString("prioryPages") == "true"
         bookNotesGallery = arguments?.getString("bookNotesGallery") == "true"
+        wordActions = arguments?.getString("wordActions") == "true"
         pdfBookNotes = arguments?.getString("pdfBookNotes") == "true"
         bookNotes = arguments?.getString("bookNotes") == "true"
         controls = arguments?.getString("controls") == "true"
@@ -383,12 +388,14 @@ class ReaderChecks : Instrumentation() {
     private fun runChecks() {
         if(recovery) { passed=RecoveryChecks(this).run(); return }
         if (wholeBookPages) { passed = BookNotesChecks(this).wholeBookPages(); return }
+        if(blund) { passed=AudiobookChecks(this).bufferedPlayback(blund=true); return }
         if(audioBuffer) { passed=AudiobookChecks(this).bufferedPlayback(); return }
         if(audioPlayback) { passed=AudiobookChecks(this).playback(strictContinuity); return }
         if(nativeAudio && !audio) { passed=AudiobookChecks(this).nativeOnly(); return }
         if(audio) { passed=AudiobookChecks(this).run(nativeAudio); return }
         if (prioryPages) { passed = BookNotesChecks(this).prioryPages(); return }
         if (bookNotesGallery) { passed = BookNotesChecks(this).gallery(); return }
+        if (wordActions) { passed = BookNotesChecks(this).wordActions(); return }
         if (pdfBookNotes) { passed = BookNotesChecks(this).runPdf(); return }
         if (bookNotes) { passed = BookNotesChecks(this).run(); return }
         if (contents) { passed = ContentsChecks(this).run(); return }
@@ -397,13 +404,15 @@ class ReaderChecks : Instrumentation() {
         uiAutomation.adoptShellPermissionIdentity()
         val store = Library(targetContext)
         val root = Uri.parse("content://dev.kalle.leaf.fixtures/tree/root")
-        val books = runBlocking { store.scan(root) }
+        // scan() returns the entire library, including books in other sample folders.
+        fun fixtureBooks() = runBlocking { store.scan(root) }.filter { it.root == root.toString() }
+        val books = fixtureBooks()
         check("Recursive folder scan finds each book and ignores other files", books.size == 4)
         check("EPUB metadata and DOCTYPE parsed", books.any { it.title == "The Quiet Hours" && it.author == "Alex Rowan" })
         check("Damaged EPUB remains a separate library item", books.any { it.filename == "Broken.epub" })
         val epub = books.first { it.title == "The Quiet Hours" }
         val pdf = books.first { it.format == "pdf" }
-        check("Rescanning preserves document identities", runBlocking { store.scan(root) }.map { it.id } == books.map { it.id })
+        check("Rescanning preserves document identities", fixtureBooks().map { it.id } == books.map { it.id })
         if (shelves) {
             checkShelves(targetContext, ::check)
             checkConsolidationAndBrightness(targetContext, ::check)
@@ -444,6 +453,13 @@ class ReaderChecks : Instrumentation() {
         await("Forward swipe") { store.place(epub.id).page == 1 }
         check("Left swipe turns one page and persists text anchor", store.place(epub.id).offset > 0)
         await("Page curl finishes", 2000) { reader.childCount == 1 }
+        sendKeyDownUpSync(KeyEvent.KEYCODE_PAGE_DOWN)
+        await("First Page Down after touch") { store.place(epub.id).page == 2 && reader.childCount == 1 }
+        swipe(reader, .8f, .5f, .2f, .5f)
+        await("Another touch turn") { store.place(epub.id).page == 3 && reader.childCount == 1 }
+        sendKeyDownUpSync(KeyEvent.KEYCODE_PAGE_UP)
+        await("First Page Up after touch") { store.place(epub.id).page == 2 && reader.childCount == 1 }
+        check("Touch and page keys each turn exactly once", snapshot(reader).getInt("page") == 2)
         val saved = store.place(epub.id)
         runOnMainSync { activity.finish() }; waitForIdleSync()
         activity = launch()

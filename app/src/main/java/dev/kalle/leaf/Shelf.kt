@@ -41,10 +41,12 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -53,7 +55,9 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,7 +67,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
+internal val CollectionGutter = 20.dp
 private val ShelfBookHeight = 172.dp
+private val BoardHeight = 24.dp
 private val SpineBaseWidth = 34.dp
 
 private fun smooth(c: Float) = c * c * (3 - 2 * c)
@@ -72,8 +78,14 @@ internal fun shownAuthors(authors: List<String>) = authors.map { it.trim() }.fil
 }
 
 /** One book's place on the shelf for the current scroll position. */
-private class Placed(val index: Int, val left: Float, val width: Float, val height: Float,
-    val spine: Float, val cover: Float, val theta: Float, val focus: Float)
+internal class Placed(val index: Int, val left: Float, val width: Float, val height: Float,
+    val spine: Float, val cover: Float, val theta: Float, val focus: Float) {
+    fun top(baseline: Float, lift: Float) = baseline - height - lift * focus
+    fun contains(point: Offset, baseline: Float, lift: Float): Boolean {
+        val top = top(baseline, lift)
+        return point.x >= left && point.x < left + width && point.y >= top && point.y < top + height
+    }
+}
 
 /** Lays out the books around a fractional [pos]: the nearest one is pulled out and turned to show its cover. */
 private fun layoutShelf(pos: Float, count: Int, looks: List<SpineLook>, viewport: Float, unitSpine: Float, unitHeight: Float, gap: Float,
@@ -114,7 +126,8 @@ internal class BookAction(val label: String, val run: () -> Unit)
 @Composable
 internal fun BookShelf(books: List<Book>, library: Library, scrollKey: String, revision: Int, haptics: Haptics,
     onOpen: (Book) -> Unit, modifier: Modifier = Modifier, actions: ((Book) -> List<BookAction>)? = null, seriesDepth: Int = 0,
-    onFocused: ((Book) -> Unit)? = null, showDetails: Boolean = true, onBrowse: ((Book) -> Unit)? = null) {
+    onFocused: ((Book) -> Unit)? = null, showDetails: Boolean = true, onBrowse: ((Book) -> Unit)? = null,
+    differences: Map<String, TitleDifference> = emptyMap()) {
     val open by rememberUpdatedState(onOpen)
     val reportFocus by rememberUpdatedState(onFocused)
     // Every book that slides into the middle, live, so a shared panel can follow along.
@@ -148,6 +161,23 @@ internal fun BookShelf(books: List<Book>, library: Library, scrollKey: String, r
     val gap = with(density) { 1.5.dp.toPx() }
     val sectionGap = with(density) { if (hasSections) 22.dp.toPx() else 0f }
     val lift = with(density) { 14.dp.toPx() }
+    val gutter = with(density) { CollectionGutter.roundToPx() }
+    fun visibleBooks(width: Float) = layoutShelf(pos, books.size, looks, width, unitSpine, unitHeight, gap, sectionStarts, sectionGap)
+        .filter { it.left + it.width > gutter - 4 && it.left < width - gutter + 4 }
+    // Measure colliding labels once, as their books come into view. Turning does not change the binding size.
+    val labels = remember(infos, looks, differences, measurer) { mutableMapOf<Int, String>() }
+    fun titleFor(p: Placed): String {
+        val title = infos[p.index].title
+        val difference = differences[title] ?: return title
+        return labels.getOrPut(p.index) {
+            editionLabel(title, difference) { candidate ->
+                val split = '\n' in candidate
+                val layout = measurer.measure(candidate, if (split) DoubleSpineTitle else SpineTitle,
+                    maxLines = if (split) 2 else 1, constraints = Constraints(maxWidth = (p.height * .5f).toInt()))
+                !layout.hasVisualOverflow && layout.size.height <= p.spine
+            }
+        }
+    }
     fun look(index: Int) = looks[index].dressed(CoverArtCache.peek(books[index].cover), dark)
 
     LaunchedEffect(scrollKey, books.size) {
@@ -188,6 +218,12 @@ internal fun BookShelf(books: List<Book>, library: Library, scrollKey: String, r
     val focusInfo = infos[focused]
     Column(modifier) {
         Canvas(Modifier.fillMaxWidth().height(ShelfBookHeight + 46.dp)
+            // Books already overhang the board. Give input and drawing the same viewport,
+            // including the collection margins but never the system insets.
+            .layout { measurable, constraints ->
+                val shelf = measurable.measure(constraints.offset(horizontal = gutter * 2))
+                layout(shelf.width - gutter * 2, shelf.height) { shelf.place(-gutter, 0) }
+            }
             .semantics {
                 contentDescription = ui("Shelf. @1", focusInfo.title) + (shownAuthors(focusInfo.authors).firstOrNull()?.let { ui(" by @1", it) } ?: "") +
                     ui(". Book @1 of @2.", focused + 1, books.size) +
@@ -206,11 +242,11 @@ internal fun BookShelf(books: List<Book>, library: Library, scrollKey: String, r
                     val projected = exponentialDecay<Float>(frictionMultiplier = 2.2f).calculateTargetValue(pos, units)
                     settle(projected.roundToInt(), units)
                 })
-            .pointerInput(books, looks) {
-                fun hitAt(x: Float) = layoutShelf(pos, books.size, looks, size.width.toFloat(), unitSpine, unitHeight, gap, sectionStarts, sectionGap)
-                    .firstOrNull { x >= it.left - gap && x <= it.left + it.width + gap }
+            .pointerInput(scrollKey, books, looks, sectionStarts) {
+                fun hitAt(point: Offset) = visibleBooks(size.width.toFloat())
+                    .firstOrNull { it.contains(point, size.height - BoardHeight.toPx(), lift) }
                 detectTapGestures(onLongPress = press@{ press ->
-                    val hit = hitAt(press.x) ?: return@press
+                    val hit = hitAt(press) ?: return@press
                     if (bookActions == null) return@press
                     haptics.play(view, Haptics.Kind.TOGGLE)
                     if (hit.index != pos.roundToInt()) settle(hit.index)
@@ -218,7 +254,7 @@ internal fun BookShelf(books: List<Book>, library: Library, scrollKey: String, r
                     reportFocus?.invoke(books[hit.index])
                     menuFor = hit.index
                 }, onTap = tap@{ tap ->
-                    val hit = hitAt(tap.x) ?: return@tap
+                    val hit = hitAt(tap) ?: return@tap
                     val current = pos.roundToInt()
                     if (hit.index == current && abs(pos - current) < .25f) { reportFocus?.invoke(books[hit.index]); open(books[hit.index]) }
                     else settle(hit.index)
@@ -226,11 +262,10 @@ internal fun BookShelf(books: List<Book>, library: Library, scrollKey: String, r
             }) {
             val dressed = artVersion // redraw as covers arrive
             if (dressed < 0) return@Canvas
-            val baseline = size.height - 24.dp.toPx()
-            val boardLeft = 6.dp.toPx(); val boardRight = size.width - 6.dp.toPx()
+            val baseline = size.height - BoardHeight.toPx()
+            val boardLeft = gutter + 6.dp.toPx(); val boardRight = size.width - boardLeft
             drawWoodBoard(boardLeft, boardRight, baseline, wood, dark, seed = scrollKey.hashCode())
-            val visible = layoutShelf(pos, books.size, looks, size.width, unitSpine, unitHeight, gap, sectionStarts, sectionGap)
-                .filter { it.left + it.width > -4 && it.left < size.width + 4 }
+            val visible = visibleBooks(size.width)
             // Series runs are kept apart by a plain bookend; the caption below names the series.
             if (hasSections) for (p in visible) if (p.index > 0 && p.index in sectionStarts) {
                 val x = p.left - sectionGap / 2
@@ -240,13 +275,13 @@ internal fun BookShelf(books: List<Book>, library: Library, scrollKey: String, r
             for (p in placed) {
                 val look = look(p.index)
                 val art = CoverArtCache.peek(books[p.index].cover)
-                val top = baseline - p.height - lift * p.focus
+                val top = p.top(baseline, lift)
                 // Contact shadow: tight on the shelf, softer as the book comes forward.
                 drawOval(Color.Black.copy(alpha = (if (dark) .5f else .18f) * (.45f + .55f * p.focus)),
                     Offset(p.left - 4.dp.toPx() * p.focus, baseline - 2.5.dp.toPx()), Size(p.width + 8.dp.toPx() * p.focus, 5.dp.toPx() + 4.dp.toPx() * p.focus))
                 val spineW = p.spine * sin(p.theta)
                 val coverW = p.cover * cos(p.theta)
-                if (spineW > .5f) drawSpine(look, art, infos[p.index], p.left, top, spineW, p.height, p.spine, measurer,
+                if (spineW > .5f) drawSpine(look, art, infos[p.index], titleFor(p), p.left, top, spineW, p.height, p.spine, measurer,
                     shade = 1 - sin(p.theta))
                 if (coverW > .5f) drawCover(look, infos[p.index], art?.image, p.left + spineW, top, coverW, p.height, p.cover,
                     measurer, shade = 1 - cos(p.theta), format = books[p.index].format)
@@ -263,7 +298,7 @@ internal fun BookShelf(books: List<Book>, library: Library, scrollKey: String, r
             }, label = "focused book".ui(), modifier = Modifier.fillMaxWidth()) { index ->
                 val i = index.coerceIn(0, books.lastIndex)
                 val dressed = artVersion
-                if (dressed >= 0) BookDetails(library.place(books[i].id), library.info(books[i]), look(i), isRead = library.isRead(books[i].id), seriesDepth = seriesDepth)
+                if (dressed >= 0) BookDetails(library.place(books[i].id), books[i].format, library.info(books[i]), look(i), isRead = library.isRead(books[i].id), seriesDepth = seriesDepth)
             }
             val menuIndex = menuFor
             DropdownMenu(menuIndex != null, { menuFor = null },
@@ -304,7 +339,7 @@ internal fun seriesLine(info: BookInfo, depth: Int): String {
 }
 
 @Composable
-private fun BookDetails(place: Place, info: BookInfo, look: SpineLook, isRead: Boolean, seriesDepth: Int = 0) {
+private fun BookDetails(place: Place, format: String, info: BookInfo, look: SpineLook, isRead: Boolean, seriesDepth: Int = 0) {
     val colors = MaterialTheme.colorScheme
     val authors = shownAuthors(info.authors)
     val series = seriesLine(info, seriesDepth)
@@ -324,7 +359,7 @@ private fun BookDetails(place: Place, info: BookInfo, look: SpineLook, isRead: B
             overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 2.dp))
         if (place.started || isRead) Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (place.started && !isRead) ProgressPill(place.fraction, look.color, Modifier.width(64.dp))
-            Text(if (isRead) "Read".ui() else "${(place.fraction * 100).toInt()}%",
+            Text(place.progressLabel(format, isRead),
                 style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
         }
     }
@@ -343,10 +378,11 @@ internal fun ProgressPill(fraction: Float, color: Color, modifier: Modifier = Mo
 // ---------------------------------------------------------------- drawing books
 
 private val SpineTitle = TextStyle(fontFamily = FontFamily.Serif, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = .4.sp)
+private val DoubleSpineTitle = SpineTitle.copy(lineHeight = SpineTitle.fontSize, textAlign = TextAlign.Center)
 private val SpineAuthor = TextStyle(fontSize = 7.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
 
 /** Draws a spine face [width] wide (it may be foreshortened from [full]), wrapped in its cover like a dust jacket. */
-private fun DrawScope.drawSpine(look: SpineLook, art: CoverArt?, info: BookInfo, left: Float, top: Float, width: Float, height: Float, full: Float,
+private fun DrawScope.drawSpine(look: SpineLook, art: CoverArt?, info: BookInfo, label: String, left: Float, top: Float, width: Float, height: Float, full: Float,
     measurer: androidx.compose.ui.text.TextMeasurer, shade: Float) {
     val r = 1.6.dp.toPx()
     withTransform({ translate(left, top); scale(width / full, 1f, pivot = Offset.Zero) }) {
@@ -368,14 +404,16 @@ private fun DrawScope.drawSpine(look: SpineLook, art: CoverArt?, info: BookInfo,
             drawRect(Color.Black.copy(alpha = .2f), size = Size(full, 1.2.dp.toPx()))
             drawMotif(look, full, height)
             if (width > 14.dp.toPx()) {
-                fun vertical(text: String, style: TextStyle, start: Float, room: Float) {
-                    val layout = measurer.measure(text, style, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fun vertical(text: String, style: TextStyle, start: Float, room: Float, lines: Int = 1) {
+                    val layout = measurer.measure(text, style, maxLines = lines, overflow = TextOverflow.Ellipsis,
                         constraints = Constraints(maxWidth = max(1, room.toInt())))
                     val x = full / 2 + layout.size.height / 2f
                     val y = start + (room - layout.size.width) / 2
                     rotate(90f, pivot = Offset(x, y)) { drawText(layout, topLeft = Offset(x, y)) }
                 }
-                vertical(info.title, SpineTitle.copy(color = look.ink.copy(alpha = .9f)), height * .22f, height * .5f)
+                val split = label != info.title && '\n' in label
+                val style = if (split) DoubleSpineTitle else SpineTitle
+                vertical(label, style.copy(color = look.ink.copy(alpha = .9f)), height * .22f, height * .5f, if (split) 2 else 1)
                 shownAuthors(info.authors).firstOrNull()?.substringAfterLast(' ')?.takeIf { it.isNotBlank() }?.let { surname ->
                     vertical(surname.uppercase(), SpineAuthor.copy(color = look.ink.copy(alpha = .7f)), height * .76f, height * .15f)
                 }
@@ -407,12 +445,57 @@ private fun DrawScope.drawMotif(look: SpineLook, w: Float, h: Float) {
 private val CoverTitle = TextStyle(fontFamily = FontFamily.Serif, fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
 private val CoverAuthor = TextStyle(fontSize = 9.sp, letterSpacing = .8.sp, textAlign = TextAlign.Center)
 
+internal inline fun coverTitleLines(count: Int, room: Float, lineBottom: (Int) -> Float): Int {
+    var lines = count
+    while (lines > 1 && lineBottom(lines - 1) > room) lines--
+    return lines
+}
+
+/** Keep the usual jacket margins until a word splits, a line clips or the byline needs the space. */
+private fun DrawScope.drawCoverLettering(info: BookInfo, look: SpineLook, measurer: TextMeasurer,
+    full: Float, height: Float, badgeBottom: Float) {
+    val margin = 12.dp.toPx()
+    val hinge = full * .05f + 2.dp.toPx()
+    val top = max(height * .17f, badgeBottom + 2.dp.toPx())
+    val bottom = height - 4.dp.toPx()
+    fun measure(text: String, style: TextStyle, pad: Float, lines: Int) = measurer.measure(text, style,
+        maxLines = lines, overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = max(1, (full - 2 * pad).toInt())))
+
+    var authorPad = margin
+    val author = shownAuthors(info.authors).firstOrNull()?.uppercase()?.let { name ->
+        val style = CoverAuthor.copy(color = look.ink.copy(alpha = .75f))
+        val normal = measure(name, style, margin, 1)
+        if (!normal.isLineEllipsized(0)) normal else {
+            authorPad = hinge
+            measure(name, style, authorPad, 1)
+        }
+    }
+    val authorTop = bottom - (author?.size?.height ?: 0)
+    val room = authorTop - top - if (author == null) 0f else 2.dp.toPx()
+    val style = CoverTitle.copy(color = look.ink)
+    var pad = margin
+    var title = measure(info.title, style, pad, 4)
+    val splitWord = (1 until title.lineCount).any { line ->
+        val start = title.getLineStart(line)
+        info.title.getOrNull(start - 1)?.isLetterOrDigit() == true && info.title.getOrNull(start)?.isLetterOrDigit() == true
+    }
+    if (splitWord || title.size.height > room || title.isLineEllipsized(title.lineCount - 1)) {
+        pad = hinge
+        title = measure(info.title, style, pad, 4)
+    }
+    val lines = coverTitleLines(title.lineCount, room) { title.getLineBottom(it) }
+    if (lines != title.lineCount) title = measure(info.title, style, pad, lines)
+    drawText(title, topLeft = Offset(pad, top))
+    if (author != null) drawText(author, topLeft = Offset(authorPad, min(authorTop, top + title.size.height + 6.dp.toPx())))
+}
+
 private fun DrawScope.drawCover(look: SpineLook, info: BookInfo, image: ImageBitmap?, left: Float, top: Float, width: Float,
     height: Float, full: Float, measurer: androidx.compose.ui.text.TextMeasurer, shade: Float, format: String) {
     val r = 3.dp.toPx()
     withTransform({ translate(left, top); scale(width / full, 1f, pivot = Offset.Zero) }) {
         val shape = Path().apply { addRoundRect(RoundRect(0f, 0f, full, height, CornerRadius(r))) }
         clipPath(shape) {
+            val badge = measurer.formatLabel(format, look)
             if (image != null) {
                 val scale = max(full / image.width, height / image.height)
                 val w = image.width * scale; val h = image.height * scale
@@ -423,32 +506,30 @@ private fun DrawScope.drawCover(look: SpineLook, info: BookInfo, image: ImageBit
                 // A generous version of the spine mark, then the title set like a serious hardback.
                 drawCircle(look.mark.copy(alpha = .55f), full * .2f, Offset(full / 2, height * .74f), style = Stroke(2.dp.toPx()))
                 drawRect(look.mark.copy(alpha = .7f), Offset(full * .18f, height * .12f), Size(full * .64f, 1.4.dp.toPx()))
-                val pad = 12.dp.toPx()
-                val title = measurer.measure(info.title, CoverTitle.copy(color = look.ink), maxLines = 4, overflow = TextOverflow.Ellipsis,
-                    constraints = Constraints(maxWidth = max(1, (full - 2 * pad).toInt())))
-                drawText(title, topLeft = Offset(pad, height * .17f))
-                shownAuthors(info.authors).firstOrNull()?.let { author ->
-                    val a = measurer.measure(author.uppercase(), CoverAuthor.copy(color = look.ink.copy(alpha = .75f)), maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = max(1, (full - 2 * pad).toInt())))
-                    drawText(a, topLeft = Offset(pad, height * .17f + title.size.height + 6.dp.toPx()))
-                }
+                drawCoverLettering(info, look, measurer, full, height, 5.dp.toPx() + formatHeight(badge))
             }
             // Hinge groove and a little paper gloss.
             drawRect(Color.Black.copy(alpha = .14f), Offset(full * .05f, 0f), Size(1.5.dp.toPx(), height))
             drawRect(Brush.horizontalGradient(listOf(Color.White.copy(alpha = .16f), Color.Transparent), startX = 0f, endX = full * .5f))
-            drawFormatBadge(format, 5.dp.toPx(), 5.dp.toPx(), look, measurer)
+            drawFormatBadge(badge, 5.dp.toPx(), 5.dp.toPx(), look)
             if (shade > .01f) drawRect(Color.Black.copy(alpha = .3f * shade))
         }
     }
 }
 
+private val BadgePad = 3.dp
+private val BadgeIconHeight = 8.dp
+
+private fun TextMeasurer.formatLabel(format: String, look: SpineLook) =
+    measure(format.uppercase(), TextStyle(fontSize = 8.sp, fontWeight = FontWeight.Medium, color = look.color), maxLines = 1)
+
+private fun Density.formatHeight(label: TextLayoutResult) =
+    max(label.size.height.toFloat(), BadgeIconHeight.toPx()) + BadgePad.toPx() * 2
+
 /** A format belongs to the file's cover, alongside the small document mark. */
-private fun DrawScope.drawFormatBadge(format: String, left: Float, top: Float, look: SpineLook,
-    measurer: androidx.compose.ui.text.TextMeasurer) {
-    val label = measurer.measure(format.uppercase(), TextStyle(fontSize = 8.sp, fontWeight = FontWeight.Medium,
-        color = look.color), maxLines = 1)
-    val pad = 3.dp.toPx(); val iconW = 6.dp.toPx(); val iconH = 8.dp.toPx()
-    val height = max(label.size.height.toFloat(), iconH) + pad * 2
+private fun DrawScope.drawFormatBadge(label: TextLayoutResult, left: Float, top: Float, look: SpineLook) {
+    val pad = BadgePad.toPx(); val iconW = 6.dp.toPx(); val iconH = BadgeIconHeight.toPx()
+    val height = formatHeight(label)
     drawRoundRect(look.ink.copy(alpha = .94f), Offset(left, top), Size(label.size.width + iconW + pad * 4, height), CornerRadius(2.dp.toPx()))
     val x = left + pad; val y = top + (height - iconH) / 2
     val page = Path().apply {
@@ -488,6 +569,7 @@ internal fun CoverThumb(book: Book, info: BookInfo, modifier: Modifier = Modifie
     val dark = MaterialTheme.colorScheme.background.luminance() < .3f
     val look = remember(book.id, dark) { spineLook(book.id, dark) }
     val measurer = rememberTextMeasurer()
+    val badge = measurer.formatLabel(book.format, look)
     val cover by produceState<ImageBitmap?>(CoverArtCache.peek(book.cover)?.image, book.cover) {
         if (value != null) return@produceState
         value = withContext(Dispatchers.IO) {
@@ -503,19 +585,20 @@ internal fun CoverThumb(book: Book, info: BookInfo, modifier: Modifier = Modifie
                 drawRect(look.mark.copy(alpha = .7f), Offset(size.width * .2f, size.height * .14f), Size(size.width * .6f, 1.dp.toPx()))
                 drawCircle(look.mark.copy(alpha = .5f), size.width * .18f, Offset(size.width / 2, size.height * .72f), style = Stroke(1.4.dp.toPx()))
             }
+            val top = with(LocalDensity.current) { maxOf(18.dp, 3.dp + formatHeight(badge).toDp()) }
             Text(info.title, color = look.ink, fontFamily = FontFamily.Serif, fontSize = 10.sp, lineHeight = 12.sp,
                 textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.TopCenter).padding(start = 6.dp, end = 6.dp, top = 18.dp))
+                modifier = Modifier.align(Alignment.TopCenter).padding(start = 6.dp, end = 6.dp, top = top))
         }
         Box(Modifier.fillMaxHeight().width(2.dp).align(Alignment.CenterStart).padding(start = 0.dp)
             .background(Color.Black.copy(alpha = .1f)))
-        Canvas(Modifier.fillMaxSize()) { drawFormatBadge(book.format, 3.dp.toPx(), 3.dp.toPx(), look, measurer) }
+        Canvas(Modifier.fillMaxSize()) { drawFormatBadge(badge, 3.dp.toPx(), 3.dp.toPx(), look) }
     }
 }
 
 @Composable
 internal fun BookRow(book: Book, place: Place, info: BookInfo, showSeries: Boolean = true, modifier: Modifier = Modifier, showCover: Boolean = true,
-    actionLabel: String? = null, isRead: Boolean = place.finished, onOpen: () -> Unit) {
+    actionLabel: String? = null, isRead: Boolean = place.finished, titleLines: Int? = null, onOpen: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < .3f
     val look = remember(book.id, dark) { spineLook(book.id, dark) }
@@ -526,13 +609,14 @@ internal fun BookRow(book: Book, place: Place, info: BookInfo, showSeries: Boole
         Column(Modifier.weight(1f).padding(start = if (showCover) 18.dp else 0.dp)) {
             if (showSeries && info.seriesPath.isNotEmpty()) Text(info.seriesLabel(), color = colors.primary,
                 style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 2.dp))
-            Text((info.bookNumber?.takeIf { !showSeries }?.let { "${seriesNumber(it).decimalDisplay()} · " } ?: "") + info.title,
-                style = MaterialTheme.typography.titleLarge, maxLines = if (showCover) 2 else 3, overflow = TextOverflow.Ellipsis)
+            val title = (info.bookNumber?.takeIf { !showSeries }?.let { "${seriesNumber(it).decimalDisplay()} · " } ?: "") + info.title
+            if (titleLines != null) CurrentBookTitle(title, titleLines)
+            else Text(title, style = MaterialTheme.typography.titleLarge, maxLines = if (showCover) 2 else 3, overflow = TextOverflow.Ellipsis)
             if (authors.isNotEmpty()) Text(authors.joinToString(", "), color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 2.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (place.started || isRead) Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (place.started) ProgressPill(place.fraction, look.color, Modifier.width(56.dp))
-                Text(if (isRead) "Read".ui() else "${(place.fraction * 100).toInt()}%",
+                Text(place.progressLabel(book.format, isRead),
                     style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
             }
         }

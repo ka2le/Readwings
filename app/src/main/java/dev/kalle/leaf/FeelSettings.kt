@@ -103,6 +103,7 @@ internal fun ReadingFeelContent(feel: ReadingFeel, haptics: Haptics, onFeel: (Re
             })
         }
         LanguageChoices(haptics)
+        DefinitionSettings()
     }
 }
 

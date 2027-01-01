@@ -26,6 +26,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.input.pointer.pointerInput
@@ -43,6 +44,44 @@ private data class ShelfRows(val books: List<Book>, val paths: List<List<SeriesP
     val hasSeries = paths.any { it.isNotEmpty() }
 }
 
+/** Describe the actual saved delta, including partial selections and grouped copies. */
+internal fun LibraryLayout.changeSummary(before: LibraryLayout, title: (String) -> String?): String {
+    fun subject(ids: Collection<String>) = ids.singleOrNull()?.let(title) ?: ids.size.toString()
+    if (removed != before.removed) return if (removed.size > before.removed.size)
+        ui("@1 removed from Readwing", subject(removed - before.removed))
+    else ui("@1 restored to Readwing", subject(before.removed - removed))
+    if (favourites != before.favourites) return if (favourites.size > before.favourites.size)
+        ui("@1 added to favourites", subject(favourites - before.favourites))
+    else ui("@1 removed from favourites", subject(before.favourites - favourites))
+    if (pinned != before.pinned) return if (pinned.size > before.pinned.size)
+        ui("@1 pinned", subject(pinned - before.pinned)) else ui("@1 unpinned", subject(before.pinned - pinned))
+    if (hidden != before.hidden) return if (hidden.size > before.hidden.size)
+        ui("@1 hidden", subject(hidden - before.hidden)) else ui("@1 unhidden", subject(before.hidden - hidden))
+    if (merged != before.merged) return if (merged.any { it !in before.merged }) "Entries merged".ui() else "Entries separated".ui()
+    if (groupCopies != before.groupCopies) return if (groupCopies) "Matching copies grouped".ui() else "Matching copies shown separately".ui()
+    if (shelfSort != before.shelfSort) return "Shelf sorting changed".ui()
+    if (orders != before.orders) return "Books reordered".ui()
+    val old = before.shelves.associateBy { it.id }
+    // A folder move can remove membership from another shelf. Prefer the destination.
+    var removal: String? = null
+    for (shelf in shelves) {
+        val previous = old[shelf.id]
+        if (previous == shelf) continue
+        val name = shelf.displayName
+        if (shelf.hidden != (previous?.hidden ?: false))
+            return ui(if (shelf.hidden) "@1 hidden" else "@1 unhidden", name)
+        if (previous != null && previous.folder != shelf.folder)
+            return ui(if (shelf.folder) "@1 converted to folder" else "@1 converted to tag", name)
+        if (previous != null && previous.name != shelf.name) return "Shelf renamed".ui()
+        val added = shelf.members - previous?.members.orEmpty().toSet()
+        if (added.isNotEmpty()) return ui(if (shelf.folder) "@1 moved to @2" else "@1 added to @2", subject(added), name)
+        if (previous == null) return ui("Created @1", name)
+        val lost = previous.members - shelf.members.toSet()
+        if (lost.isNotEmpty()) removal = ui("@1 removed from @2", subject(lost), name)
+    }
+    return removal ?: "Shelves reordered".ui()
+}
+
 /** Selection and transfer use the shelves and books already on screen. */
 @Composable
 internal fun CollectionBrowser(books: List<Book>, library: Library, mode: BrowseMode, path: List<String>, query: String,
@@ -50,10 +89,11 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
     navigate: (BrowseMode, List<String>) -> Unit, modifier: Modifier = Modifier,
     onContextChange: (Boolean) -> Unit = {}, navigationVersion: Int = 0,
     onMarkedBooksChange: (List<String>) -> Unit = {}, onEditingChange: (Boolean) -> Unit = {},
-    request: Pair<String, Int>? = null) {
+    request: Pair<String, Int>? = null, typingSearch: Boolean = false) {
     var layout by remember { mutableStateOf(library.shelves.layout) }
     var activeShelf by remember { mutableStateOf(library.activeShelf) }
     var selected by rememberSaveable(stateSaver=listSaver<Set<String>,String>(save={ it.toList() },restore={ it.toSet() })) { mutableStateOf<Set<String>>(emptySet()) }
+    var selectionAnchor by rememberSaveable { mutableStateOf<String?>(null) }
     var focusedBook by rememberSaveable { mutableStateOf<String?>(null) }
     var section by remember { mutableStateOf(library.browseSection) }
     var newShelf by remember { mutableStateOf(false) }
@@ -61,7 +101,7 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
     var folder by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(library.shelves.error) }
     // Undo is offered after a change made here, not forever after one long ago.
-    var recentChange by remember { mutableStateOf(false) }
+    var beforeChange by remember { mutableStateOf<LibraryLayout?>(null) }
     var readVersion by remember { mutableIntStateOf(0) }
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var dragging by remember { mutableStateOf<String?>(null) }
@@ -72,6 +112,7 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
     val scope = rememberCoroutineScope()
     val shelfFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
     val androidView = LocalView.current
     val markedReport by rememberUpdatedState(onMarkedBooksChange)
     val context = LocalContext.current
@@ -90,19 +131,27 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
         if (selected.isEmpty()) markedReport(listOf(book.id))
     }
     LaunchedEffect(newShelf) { onEditingChange(newShelf); if (newShelf) shelfFocus.requestFocus() }
-    LaunchedEffect(activeShelf, section) { library.activeShelf = activeShelf; library.browseSection = section; recentChange = false }
+    LaunchedEffect(activeShelf, section) { library.activeShelf = activeShelf; library.browseSection = section }
     // External browse navigation exits shelf/subview context, but first composition restores it.
     var lastBrowse by remember { mutableStateOf(Triple(mode, path, navigationVersion)) }
     fun change(next: LibraryLayout): Boolean = try {
-        library.shelves.update(next); layout = library.shelves.layout; message = null; recentChange = true; true
+        library.shelves.update(next)
+        if (library.shelves.layout != layout) beforeChange = layout
+        layout = library.shelves.layout
+        message = null
+        true
     } catch (e: Exception) { message = e.message ?: "Could not save shelves. Try again.".ui(); false }
     fun createShelf() {
         if (shelfName.isBlank()) return
         val shelf = BookShelfRecord(UUID.randomUUID().toString(), shelfName.trim(), folder)
         if (change(layout.copy(shelves = layout.shelves + shelf).assign(selected, shelf.id))) {
-            shelfName = ""; library.shelfDraft = ""; selected = emptySet()
-            // Leave creation open for repeated entry, with the next name ready.
-            shelfFocus.requestFocus()
+            shelfName = ""; library.shelfDraft = ""
+            if (selected.isNotEmpty()) {
+                selected = emptySet()
+                focus.clearFocus()
+                keyboard?.hide()
+                newShelf = false
+            } else shelfFocus.requestFocus() // Standalone creation supports repeated entry.
         }
     }
     fun toggle(ids: Set<String>, values: Set<String>) = if (ids.all { it in values }) values - ids else values + ids
@@ -143,8 +192,8 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
     }
     val scrollKey = "organizer:$activeShelf:$section:${mode.name}:$path:$query"
     val saved = remember(scrollKey) { library.browseScroll(scrollKey) }
-    val list = key(scrollKey) { rememberLazyListState(saved.first, saved.second) }
-    LaunchedEffect(list) { snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }
+    val browsingList = key(scrollKey) { rememberLazyListState(saved.first, saved.second) }
+    LaunchedEffect(browsingList) { snapshotFlow { browsingList.firstVisibleItemIndex to browsingList.firstVisibleItemScrollOffset }
         .collect { (i, o) -> library.saveBrowseScroll(scrollKey, i, o) } }
     LaunchedEffect(mode, path, navigationVersion) {
         if (lastBrowse != Triple(mode, path, navigationVersion)) { activeShelf = null; section = "books"; selected = emptySet() }
@@ -161,7 +210,19 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
     val seriesDepth = if (currentShelf == null && section == "books" && mode == BrowseMode.SERIES) path.size else 0
     val sectionPaths = remember(ordered, revision, seriesDepth) { ordered.map { library.info(it).seriesPath.drop(seriesDepth) } }
     val activeRows = ShelfRows(ordered, sectionPaths, activeShelf)
-    val rootShelves = mode == BrowseMode.ALL && path.isEmpty() && activeShelf == null && section == "books" && selected.isEmpty()
+    // Both temporary views use the normal title rows and leave the shelf's vertical and
+    // horizontal positions alone. Select starts at the book, Move starts at the targets.
+    val compactResults = shelfView && typingSearch && query.isNotBlank() && section == "books" && selected.isEmpty() && !newShelf
+    val list = when {
+        shelfView && selected.isNotEmpty() && section == "books" -> key(scrollKey) {
+            val index = ordered.indexOfFirst { it.id == selectionAnchor }
+            val first = if (index < 0) 0 else shelves.count { !it.hidden } * 2 + view.groups.size + index
+            rememberLazyListState(first)
+        }
+        compactResults -> key(scrollKey) { rememberLazyListState() }
+        else -> browsingList
+    }
+    val rootShelves = mode == BrowseMode.ALL && path.isEmpty() && activeShelf == null && section == "books" && selected.isEmpty() && !compactResults
     fun booksOnShelf(shelf: BookShelfRecord): List<Book> {
         val members = layout.members(shelf, ordinary, library::info).filter { book ->
             query.isBlank() || book in view.books
@@ -246,6 +307,12 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
     var notesBook by remember { mutableStateOf<Book?>(null) }
     notesBook?.let { BookNotesOverview(it) { notesBook=null } }
     fun groupIds(book: Book) = groupMap[book.id].orEmpty().map { it.id }.toSet().ifEmpty { setOf(book.id) }
+    fun beginSelection(book: Book, showTargets: Boolean = false) {
+        focus.clearFocus()
+        keyboard?.hide()
+        selectionAnchor = if (showTargets) null else book.id
+        selected = groupIds(book)
+    }
     /** What a long-press on a book offers; the same actions are custom accessibility actions on the shelf. */
     fun actionsFor(book: Book): List<BookAction> {
         val ids = groupIds(book)
@@ -257,7 +324,18 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
             BookAction(if (favourite) "Remove from favourites".ui() else "Add to favourites".ui()) { change(layout.copy(favourites = toggle(ids, layout.favourites))) },
             BookAction(if (pinned) "Unpin".ui() else "Pin to the front".ui()) { change(layout.copy(pinned = toggle(ids, layout.pinned))) },
             BookAction("Book notes…".ui()) { notesBook=book },
-            BookAction("Move to a shelf…".ui()) { selected = ids },
+            BookAction("Open in Blund".ui()) {
+                if (!AudioModels.get(context).state.value.ready) {
+                    context.startActivity(android.content.Intent(context, MainActivity::class.java)
+                        .setAction("dev.kalle.leaf.OPEN_NARRATION").putExtra("reading_book", book.id))
+                } else context.openBlund {
+                    markFocused(book)
+                    onOpen(library.readingBook(book))
+                    Audiobook.get(context).playFromLibrary(context, library, book)
+                }
+            },
+            BookAction("Select".ui()) { beginSelection(book) },
+            BookAction("Move to a shelf…".ui()) { beginSelection(book, showTargets = true) },
             BookAction("Hide everywhere".ui()) { change(layout.copy(hidden = layout.hidden + ids)) })
     }
     /** The panel's pen: this book's own state first, then where it lives, then removal. */
@@ -291,7 +369,7 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
     val renderBook: @Composable (Int, ShelfRows) -> Unit = { index, rows ->
         val book = rows.books[index]
         val rowShelf = shelves.firstOrNull { it.id == rows.shelfId }
-        if (rows.hasSeries) SeriesSectionHeading(rows.paths[index], rows.paths.getOrNull(index - 1))
+        if (rows.hasSeries && !compactResults) SeriesSectionHeading(rows.paths[index], rows.paths.getOrNull(index - 1))
         val group = if (section == "copies" || section == "removed") listOf(book) else groupMap[book.id].orEmpty()
         val ids = group.map { it.id }.toSet().ifEmpty { setOf(book.id) }
         val id = "book:${rows.shelfId ?: "view"}:${book.id}"
@@ -300,12 +378,13 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
         Column(Modifier.fillMaxWidth().onGloballyPositioned { bounds[id] = it.boundsInRoot() }
             .background(if (ids.any { it in selected }) colors.primaryContainer else colors.background)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(LeafIcons.Drag, null, Modifier.size(48.dp).dragHandle(id).padding(13.dp), tint = colors.onSurfaceVariant)
+                if (!compactResults) Icon(LeafIcons.Drag, null, Modifier.size(48.dp).dragHandle(id).padding(13.dp), tint = colors.onSurfaceVariant)
                 if (selected.isNotEmpty()) Checkbox(ids.all { it in selected }, { selected = toggle(ids, selected) },
                     modifier = Modifier.size(48.dp).semantics { contentDescription = ui("Select @1", library.info(book).title) })
                 Column(Modifier.weight(1f)) {
                     BookRow(book, library.place(book.id), library.info(book), showSeries = !rows.hasSeries && mode != BrowseMode.SERIES, showCover = false,
                         isRead = library.isRead(book.id),
+                        titleLines = when { compactResults -> 2; shelfView && selected.isNotEmpty() -> 3; else -> null },
                         actionLabel = if (selected.isNotEmpty()) "${if (ids.all { it in selected }) "Deselect".ui() else "Select".ui()} ${library.info(book).title}" else null,
                         onOpen = { if (selected.isNotEmpty()) selected = toggle(ids, selected) else { markFocused(book); onOpen(library.readingBook(book)) } })
                     if (layout.pinned.any { it in ids } || layout.favourites.any { it in ids }) Text(
@@ -317,7 +396,10 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
                     IconAction(ui("Actions for @1", library.info(book).title), LeafIcons.More, { markFocused(book); menu = true })
                     DropdownMenu(menu, { menu = false }, shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)) {
                         DropdownMenuItem({ Text("Book notes…".ui()) }, { menu=false; notesBook=book })
-                        DropdownMenuItem({ Text("Select".ui()) }, { menu = false; selected = toggle(ids, selected) })
+                        DropdownMenuItem({ Text("Select".ui()) }, {
+                            menu = false
+                            if (compactResults) beginSelection(book) else selected = toggle(ids, selected)
+                        })
                         val read = ids.all { library.isRead(it) }
                         DropdownMenuItem({ Text(if (read) "Mark as unread".ui() else "Mark as read".ui()) }, { menu = false; ids.forEach { library.setRead(it, !read) }; readVersion++ })
                         DropdownMenuItem({ Text(if (ids.all { it in layout.pinned }) "Unpin".ui() else "Pin".ui()) }, { menu = false; change(layout.copy(pinned = toggle(ids, layout.pinned))) })
@@ -373,9 +455,8 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
         }
     }
     Column(modifier) {
-        if (selected.isEmpty() && !newShelf && (inContext || (library.shelves.canUndo && recentChange))) FlowRow(Modifier.fillMaxWidth(),
-            horizontalArrangement = if (inContext) Arrangement.Start else Arrangement.End, verticalArrangement = Arrangement.Center) {
-            if (inContext) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+        if (selected.isEmpty() && !newShelf && inContext) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 IconAction("Back to all books".ui(), LeafIcons.Back, { activeShelf = null; section = "books" })
                 if (currentShelf != null) BasicTextField(currentShelf.displayName, { saveShelf(currentShelf.copy(name = it)) },
                     modifier = Modifier.weight(1f).semantics { contentDescription = "Shelf name".ui() }, maxLines = 2,
@@ -403,10 +484,6 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
                     }
                 }
             }
-            if (library.shelves.canUndo && recentChange) TextButton(shape = RoundedCornerShape(4.dp), onClick = {
-                try { library.shelves.undo(); layout = library.shelves.layout; message = null; recentChange = false }
-                catch (e: Exception) { message = e.message }
-            }) { Text("Undo".ui()) }
         }
         if (newShelf) Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
             OutlinedTextField(shelfName, { shelfName = it; library.shelfDraft = it }, label = { Text("Shelf name".ui()) }, singleLine = true,
@@ -419,6 +496,26 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
                     TextButton(shape = RoundedCornerShape(4.dp), onClick = { newShelf = false; keyboard?.hide() }) { Text("Done".ui()) }
                     TextButton(shape = RoundedCornerShape(4.dp), onClick = { createShelf() }, enabled = shelfName.isNotBlank()) { Text("Create".ui()) }
                 }
+            }
+        }
+        if (selected.isEmpty() && library.shelves.canUndo) beforeChange?.let { before ->
+            val result = remember(before, layout, books, revision, AppLanguage.locale) {
+                layout.changeSummary(before) { id -> books.firstOrNull { it.id == id }?.let { library.info(it).title } }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(result, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+                TextButton(shape = RoundedCornerShape(4.dp), onClick = {
+                    try {
+                        library.shelves.undo()
+                        layout = library.shelves.layout
+                        if (layout.shelves.none { it.id == activeShelf }) activeShelf = null
+                        message = null
+                        beforeChange = null
+                    }
+                    catch (e: Exception) { message = e.message }
+                }) { Text("Undo".ui()) }
             }
         }
         if (selected.isNotEmpty()) {
@@ -459,10 +556,16 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
         if (message != null) Text(message!!.messageText(), color = colors.error, modifier = Modifier.padding(vertical = 8.dp))
         if (dragging != null) Text("Drop on a shelf to move, or on a book to reorder.".ui(), color = colors.primary,
             style = MaterialTheme.typography.bodySmall)
-        val spinesShown = shelfView && selected.isEmpty() && !newShelf && section == "books" && (rootShelves || ordered.isNotEmpty())
-        if (spinesShown) CurrentBookPanel(currentBook, ordinary,
+        val showCurrent = shelfView && selected.isEmpty() && !newShelf && section == "books" && (rootShelves || compactResults || ordered.isNotEmpty())
+        val differences = remember(showCurrent, rootShelves, rootRows, ordered, revision) {
+            if (!showCurrent) emptyMap() else {
+                val displayed = if (rootShelves) rootRows.values.flatMap { it.books } else ordered
+                titleDifferences(displayed.map { library.info(it).title })
+            }
+        }
+        if (showCurrent) CurrentBookPanel(currentBook, ordinary,
             fallback = if (rootShelves) shelves.firstNotNullOfOrNull { rootRows[it.id]?.books?.firstOrNull() } else ordered.firstOrNull(),
-            library = library, revision = revision + readVersion + layout.hashCode(), menu = ::panelMenu,
+            library = library, revision = revision + readVersion + layout.hashCode(), menu = ::panelMenu, compact = typingSearch, differences = differences,
             onOpen = { book -> markFocused(book); onOpen(library.readingBook(book)) })
         resetting?.let { book ->
             AlertDialog(onDismissRequest = { resetting = null },
@@ -483,7 +586,7 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
                         val rows = rootRows.getValue(shelf.id)
                         if (rows.books.isNotEmpty() && shelfView) item("spines:${shelf.id}") {
                             BookShelf(rows.books, library, "$scrollKey:${shelf.id}", revision + readVersion + layout.hashCode(), haptics,
-                                onOpen = { onOpen(library.readingBook(it)) },
+                                onOpen = { onOpen(library.readingBook(it)) }, differences = differences,
                                 onFocused = ::markFocused, actions = ::actionsFor, showDetails = false, onBrowse = ::browsed)
                         } else if (rows.books.isNotEmpty()) itemsIndexed(rows.books, key = { _, book -> "book:${shelf.id}:${book.id}" }) { index, _ -> renderBook(index, rows) }
                         item("shelf-end:${shelf.id}") {
@@ -509,13 +612,17 @@ internal fun CollectionBrowser(books: List<Book>, library: Library, mode: Browse
                 HorizontalDivider(color = colors.outlineVariant)
             }
             if (!rootShelves && ordered.isEmpty() && view.groups.isEmpty()) item {
-                Text(if (section == "copies") "No matching copies found.".ui() else "No books here.".ui(), Modifier.padding(vertical = 24.dp), color = colors.onSurfaceVariant)
+                Text(when {
+                    section != "copies" -> "No books here.".ui()
+                    query.isBlank() -> "No matching copies found.".ui()
+                    else -> ui("No matching copies for “@1”.", query.trim())
+                }, Modifier.padding(vertical = 24.dp), color = colors.onSurfaceVariant)
             }
-            if (!rootShelves && shelfView && ordered.isNotEmpty() && selected.isEmpty() && section == "books") item("spines") {
+            if (!rootShelves && shelfView && !compactResults && ordered.isNotEmpty() && selected.isEmpty() && section == "books") item("spines") {
                 BookShelf(ordered, library, scrollKey, revision + readVersion + layout.hashCode(), haptics, onOpen = { onOpen(library.readingBook(it)) },
-                    onFocused = ::markFocused, actions = ::actionsFor, seriesDepth = seriesDepth, showDetails = false, onBrowse = ::browsed)
+                    onFocused = ::markFocused, actions = ::actionsFor, seriesDepth = seriesDepth, showDetails = false, onBrowse = ::browsed, differences = differences)
             }
-            if (!rootShelves && (!shelfView || selected.isNotEmpty() || section != "books")) {
+            if (!rootShelves && (!shelfView || compactResults || selected.isNotEmpty() || section != "books")) {
                 itemsIndexed(ordered, key = { _, book -> "book:${activeShelf ?: "view"}:${book.id}" }) { index, _ ->
                     renderBook(index, activeRows)
                 }

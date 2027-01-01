@@ -21,6 +21,7 @@ import java.util.zip.ZipOutputStream;
 public class FixtureProvider extends ContentProvider {
     private File folder;
     private File copies;
+    private volatile String fault = "";
     private static final String[] COLUMNS = {
         DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
         DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_LAST_MODIFIED,
@@ -61,6 +62,18 @@ public class FixtureProvider extends ContentProvider {
         String id = DocumentsContract.getDocumentId(uri);
         MatrixCursor cursor = new MatrixCursor(COLUMNS);
         if ("children".equals(uri.getLastPathSegment())) {
+            if (id.equals("copies-root") && fault.equals("loading")) {
+                android.os.Bundle status = new android.os.Bundle();
+                status.putBoolean(DocumentsContract.EXTRA_LOADING, true);
+                cursor.setExtras(status);
+                return cursor;
+            }
+            if (id.startsWith("copy:") && fault.equals("nested-error")) {
+                android.os.Bundle status = new android.os.Bundle();
+                status.putString(DocumentsContract.EXTRA_ERROR, "Fixture unavailable");
+                cursor.setExtras(status);
+                return cursor;
+            }
             if (id.equals("root")) { cursor.addRow(row("nested")); cursor.addRow(row("Field Notes.pdf")); cursor.addRow(row("ignored.txt")); cursor.addRow(row("Broken.epub")); }
             if (id.equals("copies-root") || id.startsWith("copy:")) {
                 File dir = id.equals("copies-root") ? copies : new File(copies, id.substring(5));
@@ -68,15 +81,34 @@ public class FixtureProvider extends ContentProvider {
                 if (children != null) for (File f : children) cursor.addRow(row("copy:" + copies.toPath().relativize(f.toPath()).toString().replace('\\','/')));
             }
             if (id.equals("nested")) { cursor.addRow(row("The Quiet Hours.epub")); cursor.addRow(row("A Long Title About Finding Your Way Back to a Book.epub")); }
-        } else cursor.addRow(row(id));
+        } else {
+            Object[] document = row(id);
+            if (fault.equals("descriptor") || fault.equals("pipe")) document[4] = null;
+            cursor.addRow(document);
+        }
         return cursor;
     }
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode) throws java.io.FileNotFoundException {
         String id = DocumentsContract.getDocumentId(uri);
         File f = id.startsWith("copy:") ? new File(copies, id.substring(5)) : new File(folder,id);
+        if (fault.equals("pipe") && mode.equals("r") && (id.equals("The Quiet Hours.epub") || id.startsWith("copy:"))) {
+            return openPipeHelper(uri, "application/epub+zip", null, f, (pipe, source, type, options, file) -> {
+                try (java.io.FileInputStream in = new java.io.FileInputStream(file);
+                     FileOutputStream out = new FileOutputStream(pipe.getFileDescriptor())) {
+                    byte[] buffer = new byte[4096];
+                    for (int n; (n = in.read(buffer)) != -1;) out.write(buffer, 0, n);
+                } catch (IOException ignored) { /* A rejected move closes the probe without reading. */ }
+            });
+        }
+        if (fault.equals("short-read") && id.startsWith("copy:") && !id.contains("/") && mode.equals("r"))
+            f = new File(folder, "Broken.epub"); // Return only three bytes, keeping the source metadata intact.
         return ParcelFileDescriptor.open(f, mode.contains("w") ? ParcelFileDescriptor.MODE_READ_WRITE | ParcelFileDescriptor.MODE_TRUNCATE : ParcelFileDescriptor.MODE_READ_ONLY);
     }
     @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+        if ("fixtureFault".equals(method)) {
+            fault = arg == null ? "" : arg;
+            return new android.os.Bundle();
+        }
         Uri uri = extras == null ? null : (Uri)extras.getParcelable("uri");
         if ("android:createDocument".equals(method) && uri != null && ("copies-root".equals(DocumentsContract.getDocumentId(uri)) || DocumentsContract.getDocumentId(uri).startsWith("copy:"))) {
             String name = extras.getString(DocumentsContract.Document.COLUMN_DISPLAY_NAME);

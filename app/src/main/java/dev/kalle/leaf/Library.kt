@@ -21,17 +21,47 @@ data class Book(val id: String, val uri: String, val root: String, val filename:
     val phoneDiscovered: Boolean = false, val devicePath: String = "",
     val relocated: Boolean = false, val aliases: List<String> = emptyList())
 
+// Zero counts mean playback has a cursor but the reader hasn't measured the layout yet.
 data class Place(val chapter: Int = 0, val offset: Int = 0, val page: Int = 0,
-    val pages: Int = 1, val chapters: Int = 1, val started: Boolean = false,
+    val pages: Int = 0, val chapters: Int = 0, val started: Boolean = false,
     val bookPage: Int? = null, val bookPages: Int? = null) {
-    val finished: Boolean get() = started && chapter >= chapters.coerceAtLeast(1) - 1 && page >= pages.coerceAtLeast(1) - 1
-    val fraction: Float get() = if(bookPages!=null && bookPages>0 && bookPage!=null && bookPage in 1..bookPages) bookPage.toFloat()/bookPages else ((chapter + (page + 1f) / pages.coerceAtLeast(1)) / chapters.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val finished: Boolean get() = started && chapters > 0 && pages > 0 && chapter == chapters - 1 && page == pages - 1
+    val fraction: Float get() = when {
+        bookPages != null && bookPages > 0 && bookPage != null && bookPage in 1..bookPages -> bookPage.toFloat() / bookPages
+        chapter !in 0 until chapters -> 0f
+        pages <= 0 -> chapter.toFloat() / chapters
+        else -> ((chapter + (page + 1f) / pages) / chapters).coerceIn(0f, 1f)
+    }
 }
+
+internal fun JSONObject.readPlace() = Place(
+    optInt("chapter"), optInt("offset"), optInt("page"), optInt("pages"), optInt("chapters"), optBoolean("started"),
+    if (opt("bookPage") is Number) getInt("bookPage") else null,
+    if (opt("bookPages") is Number) getInt("bookPages") else null)
+
+internal fun JSONObject.recordNarration(format: String, cursor: SpeechCursor) {
+    if (format == "pdf") {
+        put("page", cursor.chapter).put("speechOffset", cursor.offset)
+    } else {
+        if (optInt("chapter") != cursor.chapter) {
+            put("page", 0)
+            remove("pages") // A previous chapter's page count cannot describe this one.
+        }
+        put("chapter", cursor.chapter).put("offset", cursor.offset)
+    }
+    remove("bookPage")
+    put("started", true)
+}
+
+internal data class EpubFont(val choice: String, val size: Float)
 
 data class ReadingStyle(val dark: Boolean = true, val ink: Float = .87f,
     val brightness: Float = .4f, val textSp: Float = 21f, val publisherFont: Boolean = false,
     val pdfZoom: Float = 1f, val readerFont: String = "default") {
     val fontChoice get() = if(publisherFont) "book" else readerFont
+    internal val epubFont get() = EpubFont(fontChoice, textSp)
+    internal fun withFont(font: EpubFont) = copy(textSp = font.size, publisherFont = font.choice == "book",
+        readerFont = if (font.choice == "book") readerFont else font.choice).normalized()
     fun normalized() = copy(ink = ink.coerceIn(.3f, 1f), brightness = brightness.coerceIn(.01f, 1f),
         textSp = textSp.coerceIn(12f, 48f), pdfZoom = pdfZoom.coerceIn(1f, 4f), readerFont = readerFont.takeIf { it in setOf("default","literata","garamond") } ?: "default")
 }
@@ -153,7 +183,7 @@ class Library(val context: Context) {
             val merged = books.mapNotNull { old -> byId[old.id] ?: old.takeUnless {
                 it.phoneDiscovered && PhoneDiscovery.canReconcile(it.devicePath, reconciled)
             } } + found.filter { it.id !in oldById }
-            persist(merged.distinctBy { it.id }); books = merged.distinctBy { it.id }
+            saveScan(merged.distinctBy { it.id })
             prefs.edit().putBoolean("phone-search", true).commit()
             inventory
         }
@@ -176,22 +206,26 @@ class Library(val context: Context) {
                     if (book.relocated && book.root == tree.toString() && currentParent == DocumentsContract.getDocumentId(parent)) {
                         progress(index + 1, source.size); continue
                     }
-                    val destination = verifiedBookCopy(context, book, parent, destinationFilename(book, info(book)))
+                    val uri = Uri.parse(book.uri)
+                    val before = bookSource(context, uri)
+                    val destination = verifiedBookCopy(context, book, parent, destinationFilename(book, info(book)), before)
                     val targetId = stableId("${tree.authority}:${DocumentsContract.getDocumentId(destination)}")
                     val filename = context.contentResolver.query(destination,
                         arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)) else null }
                         ?: destinationFilename(book, info(book))
                     val next = book.copy(uri = destination.toString(), root = tree.toString(), filename = filename,
                         sourceFolder = path.joinToString("/"), phoneDiscovered = false, devicePath = "", relocated = true,
-                        aliases = (book.aliases + targetId).distinct())
+                        size = before.size, aliases = (book.aliases + targetId).distinct())
                     val updated = books.map { if (it.id == book.id) next else it }
                     // Atomic library record includes destination identity aliases for later rescans.
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     persist(updated); books = updated
                     roots = (roots + tree.toString()).distinct()
                     prefs.edit().putString("roots", JSONArray(roots).toString()).commit()
                     val deleted = runCatching {
-                        val uri = Uri.parse(book.uri)
-                        if (uri.scheme == "file") File(uri.path!!).delete()
+                        // Keep a changed or inaccessible original even after the verified copy was committed.
+                        if (before != bookSource(context, uri)) false
+                        else if (uri.scheme == "file") File(uri.path!!).delete()
                         else DocumentsContract.deleteDocument(context.contentResolver, uri)
                     }.getOrDefault(false)
                     if (!deleted) leftovers++
@@ -232,9 +266,15 @@ class Library(val context: Context) {
     }
     var roots: List<String> = (readStrings(prefs.getString("roots", "[]")) + books.filter { it.relocated }.map { it.root }).distinct()
         private set
+    // Returning to the shelf closes the page, but keeps the last book actually read.
+    val lastRead: String? get() = prefs.getString("last-read", null)
     var lastBook: String?
         get() = prefs.getString("last-book", null)
-        set(value) { prefs.edit().putString("last-book", value).commit() }
+        set(value) {
+            prefs.edit().putString("last-book", value).apply {
+                if (value != null) putString("last-read", value)
+            }.commit()
+        }
     /** The book named above the shelves: the last one slid to on any shelf, or opened. Kept across restarts. */
     var currentBook: String?
         get() = prefs.getString("current-book", null) ?: prefs.getString("last-book", null)
@@ -250,23 +290,50 @@ class Library(val context: Context) {
         set(value) { prefs.edit().putInt("scroll-offset", value).apply() }
 
     fun place(id: String): Place = runCatching {
-        val j = JSONObject(prefs.getString("place:$id", "{}")!!)
-        Place(j.optInt("chapter"), j.optInt("offset"), j.optInt("page"), j.optInt("pages", 1),
-            j.optInt("chapters", 1), j.optBoolean("started"),
-            if(j.opt("bookPage") is Number) j.getInt("bookPage") else null,
-            if(j.opt("bookPages") is Number) j.getInt("bookPages") else null)
+        JSONObject(prefs.getString("place:$id", "{}")!!).readPlace()
     }.getOrDefault(Place())
 
-    fun isRead(id: String): Boolean = if (prefs.contains("read:$id")) prefs.getBoolean("read:$id", false) else place(id).finished
-    fun setRead(id: String, value: Boolean) { prefs.edit().putBoolean("read:$id", value).commit() }
+    /** Playback without a reader view still advances the next page open. Never bookmark
+     * synthesis lookahead or mark the book finished from an unmeasured page. */
+    internal fun saveNarratedPassage(book: Book, cursor: SpeechCursor) {
+        val key = "place:${book.id}"
+        val json = runCatching { JSONObject(prefs.getString(key, "{}")!!) }.getOrElse { JSONObject() }
+        json.recordNarration(book.format, cursor)
+        prefs.edit().putString(key, json.toString()).apply()
+    }
+
+    internal fun narrationStart(book: Book): SpeechCursor {
+        val p = place(book.id)
+        if (book.format != "pdf") return SpeechCursor(p.chapter, p.offset)
+        val offset = runCatching { JSONObject(prefs.getString("place:${book.id}", "{}")!!).optInt("speechOffset") }.getOrDefault(0)
+        return SpeechCursor(p.page, offset)
+    }
+
+    fun isRead(id: String): Boolean = if (prefs.contains("read:$id")) prefs.getBoolean("read:$id", false)
+        else !prefs.contains("pdf-preview:$id") && place(id).finished
+    fun setRead(id: String, value: Boolean) {
+        prefs.edit().remove("pdf-preview:$id").putBoolean("read:$id", value).commit()
+    }
     /** Back to the first page and unread. The book's own reading style is kept. */
-    fun resetProgress(id: String) { prefs.edit().remove("place:$id").remove("read:$id").commit() }
-    fun savePlace(id: String, p: Place) {
+    fun resetProgress(id: String) { prefs.edit().remove("place:$id").remove("read:$id").remove("pdf-preview:$id").commit() }
+    fun savePlace(id: String, p: Place, previewPdfEnd: Boolean = false) {
         val editor = prefs.edit()
-        if (p.finished && !place(id).finished) editor.putBoolean("read:$id", true)
+        // Keep the actual PDF position, including through a restart. A covered last
+        // page is still a new arrival when rendered for reading, unlike a page on
+        // which the user explicitly chose Mark as unread.
+        val pending = prefs.contains("pdf-preview:$id")
+        if (pending && (!previewPdfEnd || !p.finished)) editor.remove("pdf-preview:$id")
+        if (p.finished && (pending || !place(id).finished)) {
+            if (previewPdfEnd) editor.putBoolean("pdf-preview:$id", true)
+            else editor.putBoolean("read:$id", true)
+        }
         editor.putString("place:$id", JSONObject().put("chapter", p.chapter).put("offset", p.offset)
             .put("page", p.page).put("pages", p.pages).put("chapters", p.chapters).put("started", p.started)
             .put("bookPage",p.bookPage ?: JSONObject.NULL).put("bookPages",p.bookPages ?: JSONObject.NULL).toString()).commit()
+    }
+
+    internal fun revealPdfEnd(id: String) {
+        if (prefs.contains("pdf-preview:$id") && place(id).finished) setRead(id, true)
     }
 
     fun style(id: String? = null): ReadingStyle = runCatching {
@@ -277,10 +344,11 @@ class Library(val context: Context) {
             j.optBoolean("publisherFont"), j.optDouble("pdfZoom", 1.0).toFloat(), j.optString("readerFont","default")).normalized()
     }.getOrDefault(ReadingStyle())
 
+    private fun ReadingStyle.encode() = JSONObject().put("dark", dark).put("ink", ink).put("brightness", brightness)
+        .put("textSp", textSp).put("publisherFont", publisherFont).put("pdfZoom", pdfZoom).put("readerFont", readerFont).toString()
+
     fun saveStyle(id: String?, style: ReadingStyle) {
-        val s = style.normalized()
-        val raw = JSONObject().put("dark", s.dark).put("ink", s.ink).put("brightness", s.brightness)
-            .put("textSp", s.textSp).put("publisherFont", s.publisherFont).put("pdfZoom", s.pdfZoom).put("readerFont",s.readerFont).toString()
+        val raw = style.normalized().encode()
         // New books inherit the last-used preferences. Existing books retain their own settings.
         val editor = prefs.edit()
         books.filter { it.id != id && !prefs.contains("style:${it.id}") }
@@ -290,11 +358,38 @@ class Library(val context: Context) {
         editor.commit()
     }
 
+    internal var newEpubFont: EpubFont?
+        get() = prefs.getString("new-epub-font", null)?.let { EpubFont(it, prefs.getFloat("new-epub-size", 21f)) }
+        set(value) {
+            val editor = prefs.edit()
+            if (value == null) editor.remove("new-epub-font").remove("new-epub-size")
+            else editor.putString("new-epub-font", value.choice).putFloat("new-epub-size", value.size)
+            editor.apply()
+        }
+
+    /** Copy a chosen starting font once, on import. Refreshes and restored overrides always win. */
+    private fun saveScan(next: List<Book>) {
+        persist(next)
+        newEpubFont?.let { font ->
+            val existing = books.mapTo(hashSetOf()) { it.id }
+            val initial = style().withFont(font).encode()
+            val editor = prefs.edit()
+            for (book in next) {
+                if (book.format == "epub" && book.id !in existing && !prefs.contains("style:${book.id}"))
+                    editor.putString("style:${book.id}", initial)
+            }
+            editor.apply()
+        }
+        books = next
+    }
+
     suspend fun scan(root: Uri): List<Book> = withContext(Dispatchers.IO) {
         lock.withLock {
+            val scanContext = kotlinx.coroutines.currentCoroutineContext()
             val found = mutableListOf<Book>()
             val visited = hashSetOf<String>()
             fun walk(documentId: String, depth: Int, folders: List<String>) {
+                scanContext.ensureActive()
                 require(depth < 100) { "This folder has too many nested folders." }
                 if (!visited.add(documentId)) return
                 val children = DocumentsContract.buildChildDocumentsUriUsingTree(root, documentId)
@@ -304,7 +399,10 @@ class Library(val context: Context) {
                 val cursor = context.contentResolver.query(children, columns, null, null, null)
                     ?: error("The folder could not be read. Select it again to restore access.")
                 cursor.use { c ->
+                    c.requireCompleteListing()
+                    val sizeColumn = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
                     while (c.moveToNext()) {
+                        scanContext.ensureActive()
                         val doc = c.getString(0)
                         val name = c.getString(1).orEmpty()
                         val mime = c.getString(2)
@@ -318,11 +416,12 @@ class Library(val context: Context) {
                             val uri = DocumentsContract.buildDocumentUriUsingTree(root, doc).toString()
                             val id = canonicalId(stableId("${root.authority}:$doc"))
                             val previous = books.find { it.id == id }
+                            val size = if (sizeColumn < 0 || c.isNull(sizeColumn)) 0L else c.getLong(sizeColumn)
                             found += if (previous?.relocated == true) previous
-                            else if (previous != null && previous.modified == c.getLong(3) && previous.size == c.getLong(4))
+                            else if (previous != null && previous.modified == c.getLong(3) && previous.size == size)
                                 previous.copy(uri = uri, root = root.toString(), sourceFolder = folders.joinToString("/"))
                             else Book(id, uri, root.toString(), name, name.substringBeforeLast('.'), format = format,
-                                modified = c.getLong(3), size = c.getLong(4), sourceFolder = folders.joinToString("/"),
+                                modified = c.getLong(3), size = size, sourceFolder = folders.joinToString("/"),
                                 phoneDiscovered = previous?.phoneDiscovered ?: false, devicePath = previous?.devicePath.orEmpty())
                         }
                     }
@@ -330,14 +429,17 @@ class Library(val context: Context) {
             }
             walk(DocumentsContract.getTreeDocumentId(root), 0, emptyList())
             // Only a successful complete scan replaces this root's contents.
-            val enriched = found.distinctBy { it.id }.sortedBy { it.filename.lowercase() }.map(::enrich)
+            val enriched = found.distinctBy { it.id }.sortedBy { it.filename.lowercase() }.map {
+                scanContext.ensureActive()
+                enrich(it)
+            }
             val byId = enriched.associateBy { it.id }
             val merged = books.mapNotNull { old -> byId[old.id] ?: old.takeIf { it.root != root.toString() } } +
                 enriched.filter { new -> books.none { it.id == new.id } }
-            persist(merged)
+            scanContext.ensureActive()
+            saveScan(merged)
             roots = (roots + root.toString()).distinct()
             prefs.edit().putString("roots", JSONArray(roots).toString()).commit()
-            books = merged
             books
         }
     }

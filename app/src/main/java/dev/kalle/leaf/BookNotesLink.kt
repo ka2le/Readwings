@@ -18,7 +18,10 @@ import java.util.UUID
 
 internal data class BookNotesState(val entries: List<BookNotesWire.Entry> = emptyList(), val noteId: String? = null,
     val title: String = "", val error: String? = null, val pending: Boolean = false,
-    val candidates: List<Pair<String,String>>? = null, val recoveryNotice: String? = null)
+    val candidates: List<Pair<String,String>>? = null, val recoveryNotice: String? = null,
+    val localOnly: Boolean = false)
+
+private class MissingCompanion : IllegalStateException("Install or update Sir Knote to sync comments.")
 
 /** Local cache and durable operations, replayed with per-operation receipts in Sir Knote. */
 internal class BookNotesLink private constructor(private val context: Context, private val book: Book) {
@@ -35,11 +38,18 @@ internal class BookNotesLink private constructor(private val context: Context, p
     val state=mutable.asStateFlow()
     private val observer=object: ContentObserver(Handler(Looper.getMainLooper())) { override fun onChange(selfChange: Boolean) { refresh() } }
     init {
-        scope.launch { for(ignored in requests) try { synchronize() } catch(e: Exception) { failed(e) } }
+        scope.launch { for(ignored in requests) try { synchronize() } catch(e: Exception) { failed(e, automatic = true) } }
         refresh()
     }
-    private fun failed(e: Exception) { synchronized(gate) { mutable.value=mutable.value.copy(error="${book.title} notes: ${e.localizedMessage ?: "could not connect to Sir Knote"}") } }
+    private fun failed(e: Exception, automatic: Boolean = false) = synchronized(gate) {
+        val current = mutable.value
+        // A background probe must not replace a failed save, transfer or explicit connection attempt.
+        if (automatic && e is MissingCompanion && current.error != null && !current.localOnly) return@synchronized
+        mutable.value = current.copy(error = "${book.title} notes: ${e.localizedMessage ?: "could not connect to Sir Knote"}",
+            localOnly = automatic && e is MissingCompanion && current.noteId == null)
+    }
     fun refresh() { requests.trySend(Unit) }
+    fun retry() { scope.launch { try { synchronize() } catch (e: Exception) { failed(e) } } }
     private fun queue()=JSONArray(prefs.getString("$key:queue","[]"))
     fun edit(before: List<BookNotesWire.Entry>, after: List<BookNotesWire.Entry>, historyEdit: Boolean = false) {
         if(before==after) return
@@ -48,7 +58,8 @@ internal class BookNotesLink private constructor(private val context: Context, p
                 .put("before",BookNotesWire.encode(before)).put("after",BookNotesWire.encode(after)).put("history",historyEdit))
             val next=BookNotesWire.merge(mutable.value.entries,before,after)
             val saved=prefs.edit().putString("$key:queue",queue.toString()).putString("$key:items",BookNotesWire.encode(next)).commit()
-            mutable.value=mutable.value.copy(entries=next,pending=true,error=if(saved) mutable.value.error else "Book notes could not be saved on this device")
+            mutable.value=mutable.value.copy(entries=next,pending=true,localOnly=saved && mutable.value.localOnly,
+                error=if(saved) mutable.value.error else "Book notes could not be saved on this device")
         }
         refresh()
     }
@@ -89,7 +100,7 @@ internal class BookNotesLink private constructor(private val context: Context, p
     fun remove(id: String) = synchronized(gate) { val before=state.value.entries; edit(before,before.filterNot { it.id==id }) }
     private fun trusted() {
         val pm=context.packageManager
-        @Suppress("DEPRECATION") val provider=pm.resolveContentProvider(BooksWire.AUTHORITY,0) ?: error("Install or update Sir Knote; your comments are saved here")
+        @Suppress("DEPRECATION") val provider=pm.resolveContentProvider(BooksWire.AUTHORITY,0) ?: throw MissingCompanion()
         val digest="3A32107D1F3BAB4FB5E230E59A922D6DE23AB9EB6117CF9DFF526EA5BA722078".chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         check(provider.packageName=="dev.kalle.aichat" && pm.hasSigningCertificate(provider.packageName,digest,PackageManager.CERT_INPUT_SHA256)) { "Sir Knote signing identity is not recognized" }
     }
@@ -109,7 +120,7 @@ internal class BookNotesLink private constructor(private val context: Context, p
             .putString("$key:note",reply.getString("note")).putString("$key:title",reply.getString("title")).commit()) { "Could not save book-note checkpoint" }
         histories.keys.retainAll(rows.map { it.id }.toSet())
         rows.forEach { row -> histories[row.id]?.observe(row.text) }
-        mutable.value=mutable.value.copy(entries=rows,noteId=reply.getString("note"),title=reply.getString("title",book.title),error=null,pending=remaining.length()>0)
+        mutable.value=mutable.value.copy(entries=rows,noteId=reply.getString("note"),title=reply.getString("title",book.title),error=null,localOnly=false,pending=remaining.length()>0)
     }
     private val syncGate=kotlinx.coroutines.sync.Mutex()
     private suspend fun synchronize() { syncGate.lock(); try {
@@ -142,7 +153,7 @@ internal class BookNotesLink private constructor(private val context: Context, p
     } finally { syncGate.unlock() } }
     fun candidates() { scope.launch { try {
         val list=JSONArray(call("notesCandidates").getString("candidates","[]"))
-        synchronized(gate) { mutable.value=mutable.value.copy(candidates=List(list.length()) { i -> list.getJSONObject(i).let { it.getString("id") to it.getString("title") } },error=null) }
+        synchronized(gate) { mutable.value=mutable.value.copy(candidates=List(list.length()) { i -> list.getJSONObject(i).let { it.getString("id") to it.getString("title") } },error=null,localOnly=false) }
     } catch(e: Exception) { failed(e) } } }
     fun dismissRecoveryNotice() = synchronized(gate) { mutable.value = mutable.value.copy(recoveryNotice = null) }
     fun clearCandidates() { synchronized(gate) { mutable.value=mutable.value.copy(candidates=null) } }

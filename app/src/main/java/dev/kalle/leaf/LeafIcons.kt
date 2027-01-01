@@ -37,6 +37,8 @@ internal object LeafIcons {
     val Play = icon("Play", "M8 5l11 7-11 7z")
     val Stop = icon("Stop", "M6 6h12v12H6z")
     val Note = icon("Book note", "M5 3h14v18H5z", "M8 8h8M8 12h8M8 16h5")
+    val Comment = icon("Comment", "M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-6 3v-3a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3z", "M7 9h10M7 13h6")
+    val Copy = icon("Copy", "M9 8h10a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 19 21H9a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 9 8z", "M4 16V4.5A1.5 1.5 0 0 1 5.5 3H16")
     val Cog = ImageVector.Builder("Cog", 24.dp, 24.dp, 24f, 24f).apply {
         addPath(addPathNodes(circle(12f, 12f, 6f)), stroke = SolidColor(Color.Black), strokeLineWidth = 1.7f)
         addPath(addPathNodes(circle(12f, 12f, 2.3f)), stroke = SolidColor(Color.Black), strokeLineWidth = 1.7f)

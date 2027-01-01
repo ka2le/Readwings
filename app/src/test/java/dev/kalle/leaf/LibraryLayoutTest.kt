@@ -25,6 +25,17 @@ class LibraryLayoutTest {
         assertTrue(moved.shelves[0].members.isEmpty()); assertEquals(listOf(dune.id), moved.shelves[1].members)
         assertEquals(listOf(dune.id), moved.shelves[2].members)
         assertEquals(moved, moved.assign(setOf(dune.id), "b"))
+        assertEquals("Dune moved to Second", moved.changeSummary(state) { dune.title })
+    }
+    @Test fun undoNamesTheSavedMembershipChangeRatherThanTheWholeSelection() {
+        val tag = BookShelfRecord("tag", "Club @1", folder = false)
+        val start = LibraryLayout()
+        val three = start.copy(shelves = listOf(tag)).assign(books.map { it.id }.toSet(), tag.id)
+        fun title(id: String) = books.first { it.id == id }.title
+        assertEquals("3 added to Club @1", three.changeSummary(start, ::title))
+        val two = three.copy(shelves = listOf(tag.copy(members = listOf(dune.id, copy.id))))
+        assertEquals("Other removed from Club @1", two.changeSummary(three, ::title))
+        assertEquals("Other added to Club @1", three.changeSummary(two, ::title))
     }
     @Test fun duplicateSuggestionsNeedAuthorsAndKeepEditionsIndependent() {
         assertEquals(listOf(listOf(dune, copy)), duplicateCandidates(books, ::info))

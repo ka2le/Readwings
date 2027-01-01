@@ -57,7 +57,16 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
         runner.uiAutomation.takeScreenshot()?.let { b -> File(dir,"$name.png").outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }; b.recycle() } }
     private fun js(reader: ReaderSurface,script: String): String {
         val done=CountDownLatch(1); var result="null"
-        runner.runOnMainSync { (reader.getChildAt(0) as WebView).evaluateJavascript(script) { result=it; done.countDown() } }
+        // A recreated ReaderSurface can be attached before its asynchronous EPUB open finishes.
+        await("reader WebView") {
+            var started=false
+            runner.runOnMainSync {
+                val web=reader.getChildAt(0) as? WebView ?: return@runOnMainSync
+                web.evaluateJavascript(script) { result=it; done.countDown() }
+                started=true
+            }
+            started
+        }
         require(done.await(8,TimeUnit.SECONDS)); return result
     }
     private fun surface(activity: MainActivity): ReaderSurface? {
@@ -127,7 +136,9 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
             check("EB Garamond is a second bundled reading font",js(reader,"document.fonts.check('20px ReadwingGaramond')")=="true")
             tap("Book font"); check("Book font restores publisher choice",library.style(book.id).publisherFont)
             tap("Reader default"); check("Reader default clears publisher choice",library.style(book.id).fontChoice=="default")
-            tap("Back to reading controls"); tap("Read aloud")
+            runner.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            await("Back from Font keeps the wheel available") { find("Read aloud") != null }
+            tap("Read aloud")
             await("Audiobook setup") { find("Choose model folder")!=null }; shot("setup")
             check("Unconfigured quick start opens Audiobook settings",find("Audiobook playback speed")!=null)
             tap("Back to reading controls"); tap("Settings")
@@ -141,7 +152,7 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
             val spot=JSONObject(js(reader,"""(() => {const n=document.querySelector('#leaf-flow p').firstChild,r=document.createRange();r.setStart(n,1);r.setEnd(n,5);const b=r.getBoundingClientRect();return {x:(b.left+b.right)/2,y:(b.top+b.bottom)/2};})()"""))
             val density=context.resources.displayMetrics.density
             point(reader,spot.getDouble("x").toFloat()*density,spot.getDouble("y").toFloat()*density,true)
-            await("native selection actions") { find("Read aloud from here")!=null }
+            await("selection actions") { find("Read aloud from here") != null }
             shot("selection"); tap("Read aloud from here")
             check("Selection quick start opens setup without losing reading context",find("Choose model folder")!=null && surface(activity!!)==reader)
             tap("Back to reading controls"); tap("Books"); tap("Settings")
@@ -169,7 +180,7 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
         }
     }
     /** Deterministic synthesis exercises the real Android output/service without waiting on model speed. */
-    fun bufferedPlayback(): Int {
+    fun bufferedPlayback(blund: Boolean=false): Int {
         val accessibility=runner.uiAutomation.serviceInfo
         accessibility.flags=accessibility.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         runner.uiAutomation.serviceInfo=accessibility
@@ -185,8 +196,12 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
         val engine=Audiobook.get(context); val savedFactory=engine.synthesizerFactory
         val generated=java.util.concurrent.atomic.AtomicInteger()
         val closed=java.util.concurrent.atomic.AtomicInteger()
+        val preparationObserved=CountDownLatch(1)
         engine.synthesizerFactory={ object: SpeechSynthesizer {
-            override fun load(model: NarrationModel,voice: NarrationVoice) { Thread.sleep(3000) }
+            override fun load(model: NarrationModel,voice: NarrationVoice) {
+                // Keep the first load pending until accessibility has observed the preparation state.
+                check(preparationObserved.await(45, TimeUnit.SECONDS)) { "Preparation was never observed" }
+            }
             override fun speak(text: String): FloatArray { Thread.sleep(350); generated.incrementAndGet(); return FloatArray(44100*8) }
             override fun cancel() {}
             override fun close() { closed.incrementAndGet() }
@@ -200,7 +215,40 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
             activity=runner.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
             await("reader") { surface(activity!!)!=null }; var reader=surface(activity!!)!!
             await("pagination") { runCatching { JSONObject(js(reader,"leaf.snapshot()")).getInt("pages")>2 }.getOrDefault(false) }
-            find("Got it")?.performAction(AccessibilityNodeInfo.ACTION_CLICK); runner.waitForIdleSync(); SystemClock.sleep(250)
+            await("reader ready for controls") {
+                var ready=false
+                runner.runOnMainSync { ready=reader.hasWindowFocus() && runCatching { reader.speechSourceFactory() }.isSuccess }
+                if (!ready) find("Got it")?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                ready
+            }
+            find("Got it")?.performAction(AccessibilityNodeInfo.ACTION_CLICK); runner.waitForIdleSync()
+            if (blund) {
+                val spot=JSONObject(js(reader,"""(() => {const n=document.querySelector('#leaf-flow p').firstChild,r=document.createRange();r.setStart(n,12);r.setEnd(n,15);const b=r.getBoundingClientRect();return {x:(b.left+b.right)/2,y:(b.top+b.bottom)/2};})()"""))
+                val density=context.resources.displayMetrics.density
+                point(reader,spot.getDouble("x").toFloat()*density,spot.getDouble("y").toFloat()*density,true)
+                await("selection actions") { find("Open in Blund") != null }
+                shot("blund-selection")
+                tap("Open in Blund")
+                await("Blund player") { find("Open Readwings") != null }
+                check("Readwings keeps the selected position", (engine.state.value.cursor?.offset ?: 0) > 0)
+                preparationObserved.countDown()
+                await("audio running in Readwings") { engine.state.value.playback?.playing == true }
+                await("Blund pause") { find("Pause") != null }
+                shot("blund-player")
+                tap("Pause")
+                await("Readwings paused") { engine.state.value.paused }
+                tap("Play")
+                await("Readwings resumed") { engine.state.value.playback?.playing == true }
+                check("Resume retains the synthesizer", closed.get() == 0)
+                tap("Pause")
+                await("Readwings paused again") { engine.state.value.paused }
+                runner.runOnMainSync { engine.stop() }
+                await("Readwings released") { closed.get() == 1 }
+                tap("Play")
+                await("Blund can start the saved book without an active narration", 25000) { engine.state.value.playback?.playing == true }
+                check("Readwings owns the saved book", engine.state.value.bookId == book.id)
+                return passed
+            }
             val fullHeight=reader.height
             val insets=androidx.core.view.WindowInsetsCompat.toWindowInsetsCompat(activity!!.window.decorView.rootWindowInsets)
             check("Reading starts with both system bars hidden",!insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.statusBars()) && !insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.navigationBars()))
@@ -217,6 +265,7 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
             await("preparation lamp") { find("Audiobook status")?.stateDescription?.toString()=="Preparing narration" }
             check("Preparation uses the status lamp without visible loading text",engine.state.value.preparing && engine.state.value.message?.let { find(it)==null }==true)
             shot("cleanup-player-loading")
+            preparationObserved.countDown()
             await("reading and preload",20000) { engine.state.value.buffered>=2 && !engine.state.value.preparing }
             check("Next two passages prepare during the first playing passage",generated.get()>=3 && engine.state.value.cursor!!.offset<220)
             check("Playing transport has no redundant status label",find("Reading aloud")==null)
@@ -344,10 +393,21 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
             runner.runOnMainSync { engine.start(book,reader.speechSourceFactory(),SpeechCursor(2,6500)) }
             await("paused stop passage") { engine.state.value.playback?.chunk?.start?.chapter==2 && runCatching { JSONObject(js(reader,"leaf.narrationSnapshot()")).getInt("start")>=6500 }.getOrDefault(false) }
             runner.runOnMainSync { engine.pause() }
-            await("paused stop marker") { !engine.state.value.playback!!.playing && runCatching { JSONObject(js(reader,"leaf.narrationSnapshot()")).getInt("start")>=6500 }.getOrDefault(false) }
+            // The WebView can still show the last moving frame after the engine has paused.
+            await("paused stop marker") {
+                val playback=engine.state.value.playback ?: return@await false
+                !playback.playing && runCatching {
+                    val marker=JSONObject(js(reader,"leaf.narrationSnapshot()"))
+                    marker.getInt("start")>=6500 &&
+                        kotlin.math.abs(marker.getDouble("progress")-playback.frame.toDouble()/playback.frames)<1e-6
+                }.getOrDefault(false)
+            }
             val pausedWord=JSONObject(js(reader,"leaf.narrationSnapshot()")).getInt("start")
             tap("Stop audiobook")
-            await("paused stopped page resized") { reader.height==fullHeight && library.place(book.id).chapter==2 && library.place(book.id).offset==pausedWord }
+            await("paused stopped page resized") {
+                val place=library.place(book.id)
+                reader.height==fullHeight && place.chapter==2 && place.offset==pausedWord
+            }
             check("Stopping paused playback keeps the same word across reflow",JSONObject(js(reader,"leaf.narrationSnapshot()")).getInt("start")==pausedWord)
             runner.runOnMainSync { engine.start(book,{
                 val delegate=reader.speechSource(); var delivered=false
@@ -362,7 +422,8 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
             tap("Dismiss audiobook message")
             await("finished reader resized") { reader.height==fullHeight && library.place(book.id).offset==finishedWord }
             check("Natural completion and dismissal keep the final word marked",JSONObject(js(reader,"leaf.narrationSnapshot()")).getInt("start")==finishedWord)
-            runner.runOnMainSync { engine.start(book,{ reader.speechSource() },SpeechCursor(0,0)) }
+            checkReadDeadlines(engine,book)
+            runner.runOnMainSync { engine.start(book,reader.speechSourceFactory(),SpeechCursor(0,0)) }
             await("replacement session") { engine.state.value.active && engine.state.value.cursor!=null }
             val recreation=runner.addMonitor(MainActivity::class.java.name,null,false)
             runner.runOnMainSync { activity!!.recreate() }
@@ -390,9 +451,12 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
             shot("narration-pdf")
             tap("Pause audiobook"); tap("Stop audiobook")
             val failure="The selected audiobook model could not be opened. Choose its folder again in Audiobook settings."
+            val component=NarrationComponent.MODEL_ACCESS
             runner.runOnMainSync {
                 engine.synthesizerFactory={ object: SpeechSynthesizer {
-                    override fun load(model: NarrationModel,voice: NarrationVoice) { error(failure) }
+                    override fun load(model: NarrationModel,voice: NarrationVoice) {
+                        throw NarrationProblem(component,IllegalStateException(failure))
+                    }
                     override fun speak(text: String): FloatArray?=null
                     override fun cancel() {}
                     override fun close() {}
@@ -402,9 +466,12 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
                     override fun close() {}
                 } },SpeechCursor(0,0))
             }
-            await("local recovery message") { find(failure)!=null }
-            val errorBounds=Rect(); find(failure)!!.getBoundsInScreen(errorBounds)
+            await("local recovery message") { find(component.explanation)!=null && find("Restore model folder access")!=null }
+            val errorBounds=Rect(); find(component.explanation)!!.getBoundsInScreen(errorBounds)
             check("Model recovery text keeps the full player width",errorBounds.width()>context.resources.displayMetrics.widthPixels*.8)
+            tap("Details")
+            await("original model failure details") { find(failure)!=null }
+            tap("Hide details")
             shot("cleanup-player-error")
             tap("Audiobook settings")
             check("Error recovery opens settings without repeating its cog",find("Audiobook model folder")!=null && find("Audiobook settings")==null)
@@ -413,6 +480,7 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
             runner.uiAutomation.dropShellPermissionIdentity()
             return passed
         } finally {
+            preparationObserved.countDown()
             runner.runOnMainSync { engine.stop(); engine.synthesizerFactory=savedFactory; activity?.finish() }
             runner.uiAutomation.executeShellCommand("input keyevent 224").close()
             runner.uiAutomation.dropShellPermissionIdentity()
@@ -423,6 +491,37 @@ internal class AudiobookChecks(private val runner: Instrumentation) {
             saved.forEach { (k,v) -> when(v) { is String -> restore.putString(k,v); is Float -> restore.putFloat(k,v); is Boolean -> restore.putBoolean(k,v); is Int -> restore.putInt(k,v); is Long -> restore.putLong(k,v) } }; restore.commit()
         }
     }
+    private fun checkReadDeadlines(engine: Audiobook, book: Book) {
+        fun wakeHeld(): Boolean {
+            val descriptor = runner.uiAutomation.executeShellCommand("dumpsys power")
+            return android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().useLines { lines ->
+                lines.any { "PARTIAL_WAKE_LOCK" in it && "Readwing:Audiobook" in it }
+            }
+        }
+        for (scenario in listOf("first chapter", "lookahead", "stop")) {
+            val reading = CountDownLatch(1)
+            val closed = CountDownLatch(1)
+            runner.runOnMainSync {
+                engine.start(book, { object : SpeechSource {
+                    override suspend fun next(cursor: SpeechCursor): SpeechChunk? {
+                        if (scenario == "lookahead" && cursor.chapter == 0)
+                            return SpeechChunk("A short passage.", cursor, SpeechCursor(1, 0))
+                        reading.countDown()
+                        return bookReadDeadline<SpeechChunk>(if (scenario == "stop") 15000 else 1500) { awaitCancellation() }
+                    }
+                    override fun close() { closed.countDown() }
+                } }, SpeechCursor(0, 0))
+            }
+            check("Read begins during $scenario", reading.await(10, TimeUnit.SECONDS) && wakeHeld())
+            if (scenario == "stop") runner.runOnMainSync { engine.stop() }
+            check("Pipeline closes during $scenario", closed.await(10, TimeUnit.SECONDS))
+            await("wake lock released during $scenario") { !wakeHeld() }
+            val state = engine.state.value
+            check("Inactive after $scenario", !state.active && !state.preparing && state.buffered == 0 &&
+                if (scenario == "stop") state.error == null else state.problem == NarrationComponent.BOOK)
+        }
+    }
+
     fun playback(requireContinuity: Boolean=false): Int {
         val service=runner.uiAutomation.serviceInfo
         service.flags=service.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS

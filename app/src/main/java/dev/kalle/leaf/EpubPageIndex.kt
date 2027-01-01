@@ -63,7 +63,7 @@ internal class EpubPageIndex(private val context: Context, private val host: Fra
             var reported=0
             var expected=""
             val bridge=object : PublicationBridge {
-                @JavascriptInterface override fun selecting(value: Boolean) {}
+                @JavascriptInterface override fun selecting(value: Boolean, centerX: Float, top: Float, bottom: Float, short: Boolean) {}
                 @JavascriptInterface override fun boundary(direction: Int) {}
                 @JavascriptInterface override fun position(raw: String) { host.post { reported=runCatching { JSONObject(raw).getInt("pages") }.getOrDefault(0) } }
                 @JavascriptInterface override fun ready() { host.post { if(reported>0) waiting?.complete(reported) } }

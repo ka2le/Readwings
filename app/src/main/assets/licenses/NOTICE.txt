@@ -3,3 +3,8 @@ Inference runtime: https://github.com/Zyphra/zonos3-mini (a50e14117d99181ba7f280
 ggml by Georgi Gerganov and contributors (MIT). https://github.com/ggml-org/ggml
 Literata by TypeTogether; EB Garamond by Georg Duffner and Octavio Pardo (SIL OFL).
 Vendored nlohmann/json and pocketfft retain copyright/license notices in their source headers.
+LiteRT-LM Android 0.19.1 by Google (Apache 2.0). https://github.com/google-ai-edge/LiteRT-LM
+Shared model access uses ByteHook 1.1.1 and ShadowHook 1.1.1 by ByteDance (MIT).
+https://github.com/bytedance/bhook
+https://github.com/bytedance/android-inline-hook
+Gemma 4 E2B weights are optional and downloaded separately from https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm

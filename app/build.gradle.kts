@@ -12,13 +12,14 @@ android {
         externalNativeBuild { cmake { cppFlags += "-O3"; arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
         minSdk = 28
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.6.2"
+        versionCode = 12
+        versionName = "0.6.3"
         testInstrumentationRunner = "dev.kalle.leaf.ReaderChecks"
     }
     ndkVersion = "28.2.13676358"
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.31.6" } }
     buildFeatures { compose = true }
+    testOptions.unitTests.isIncludeAndroidResources = true
     signingConfigs.getByName("debug") { storeFile = rootProject.file(".signing/debug.keystore") }
     buildTypes {
         getByName("release") {
@@ -40,7 +41,11 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
+    implementation("com.bytedance:bytehook:1.1.1")
+    testImplementation("org.robolectric:robolectric:4.16")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

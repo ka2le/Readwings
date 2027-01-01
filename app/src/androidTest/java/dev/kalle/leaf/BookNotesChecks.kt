@@ -110,6 +110,69 @@ internal class BookNotesChecks(private val runner: Instrumentation) {
     private fun key(code: Int) {
         shell("input keyevent $code")
     }
+    /** The native WebView can replace its action mode when a handle is released. */
+    fun wordActions(): Int {
+        require(Build.MODEL.contains("sdk",true) || Build.FINGERPRINT.contains("generic")) { "Dedicated emulator only" }
+        runner.uiAutomation.adoptShellPermissionIdentity()
+        val library = Library(context)
+        val root = Uri.parse("content://dev.kalle.leaf.fixtures/tree/root")
+        val fixtures = kotlinx.coroutines.runBlocking { library.scan(root) }.filter { it.root == root.toString() }
+        val originalBook = library.lastBook
+        val names = listOfNotNull("The Quiet Hours.epub", "Field Notes.pdf".takeIf { Build.VERSION.SDK_INT >= 35 })
+        for (name in names) {
+            val item = fixtures.first { it.filename == name }
+            val oldPlace = library.place(item.id)
+            val oldStyle = library.style(item.id)
+            library.savePlace(item.id, Place())
+            library.saveStyle(item.id, ReadingStyle(dark = item.format == "pdf"))
+            library.lastBook = item.id
+            val activity = runner.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            try {
+                await("Reader ready") { library.place(item.id).started && surface(activity) != null }
+                val reader = surface(activity)!!
+                if (item.format == "epub") {
+                    await("Pagination") { js(reader,"!!window.leaf && leaf.snapshot().pages > 1") == "true" }
+                    val word = org.json.JSONObject(js(reader, """(() => {
+                        const node = document.querySelector('#leaf-flow p').firstChild;
+                        const start = node.data.indexOf('room'), r = document.createRange();
+                        r.setStart(node,start); r.setEnd(node,start + 4);
+                        const b = r.getBoundingClientRect();
+                        return {x:b.x+b.width/2,y:b.y+b.height/2};
+                    })()"""))
+                    val d = context.resources.displayMetrics.density
+                    point(reader, word.getDouble("x").toFloat()*d, word.getDouble("y").toFloat()*d, true)
+                    await("Single word actions") { find("Comment") != null }
+                    val rect = org.json.JSONObject(js(reader, "getSelection().getRangeAt(0).getBoundingClientRect().toJSON()"))
+                    val origin = IntArray(2)
+                    runner.runOnMainSync { reader.getLocationOnScreen(origin) }
+                    val x = origin[0] + ((rect.getDouble("right")+10)*d).toInt()
+                    val y = origin[1] + ((rect.getDouble("bottom")+10)*d).toInt()
+                    shell("input swipe $x $y ${x+(50*d).toInt()} $y 650")
+                    await("Extended selection") { js(reader, "getSelection().toString().trim().length>4") == "true" }
+                    runner.waitForIdleSync()
+                    SystemClock.sleep(400)
+                } else {
+                    val scale = minOf(reader.width/420f, reader.height/600f)
+                    point(reader, (reader.width-420*scale)/2+60*scale, (reader.height-600*scale)/2+50*scale, true)
+                }
+                await("Selection actions") { find("Comment") != null && find("Search") != null }
+                check("$name shows all six actions", SelectionAction.entries.all { find(it.label) != null })
+                shot("word-actions-${item.format}")
+                tap("Define")
+                await("Definition sheet") { find("Close definition") != null }
+                tap("Close definition")
+                await("Menu dismissed") { find("Close definition") == null && find("Comment") == null }
+                check("$name stays on the page", library.place(item.id).page == 0 && find("Close reading controls") == null)
+            } finally {
+                runner.runOnMainSync { activity.finish() }
+                runner.waitForIdleSync()
+                library.savePlace(item.id, oldPlace)
+                library.saveStyle(item.id, oldStyle)
+                library.lastBook = originalBook
+            }
+        }
+        return passed
+    }
     fun wholeBookPages(): Int {
         runner.uiAutomation.adoptShellPermissionIdentity()
         val library=Library(context)
@@ -248,7 +311,7 @@ internal class BookNotesChecks(private val runner: Instrumentation) {
             val scale=minOf(reader.width/420f,reader.height/600f)
             val location=Pair((reader.width-420*scale)/2+60*scale,(reader.height-600*scale)/2+50*scale)
             point(reader,location.first,location.second,true)
-            try { await("PDF text selection actions") { find("Add note")!=null && find("Copy")!=null } } catch(e: Exception) {
+            try { await("PDF text selection actions") { find("Define")!=null && find("Search")!=null } } catch(e: Exception) {
                 shot("pdf-selection-failed")
                 fun field(target: Any,name: String): Any? = target.javaClass.getDeclaredField(name).apply { isAccessible=true }.get(target)
                 val layer=reader.getChildAt(1)
@@ -259,7 +322,7 @@ internal class BookNotesChecks(private val runner: Instrumentation) {
             tap("Copy")
             await("PDF clipboard") { context.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.isNotBlank()==true }
             check("PDF Copy puts selected text on the clipboard",true)
-            point(reader,location.first,location.second,true); tap("Add note")
+            point(reader,location.first,location.second,true); tap("Comment")
             await("PDF comment editor") { find("Passage comment")!=null }
             text("A PDF thought","Passage comment")
             await("PDF shared comment") { rows().any { it.text=="A PDF thought" } }
@@ -304,15 +367,16 @@ internal class BookNotesChecks(private val runner: Instrumentation) {
             val density=context.resources.displayMetrics.density
             point(reader,spot.getDouble("x").toFloat()*density,spot.getDouble("y").toFloat()*density,true)
             await("Long press selects text") { js(reader,"!window.getSelection().isCollapsed")=="true" }
+            await("Word actions") { find("Define") != null && find("Search") != null }
             shot("selection-before-check")
             check("Holding text does not open the wheel",find("Close reading controls")==null)
-            check("Selection exposes copy and note actions",find("Add note")!=null && find("Copy")!=null)
+            check("Selection exposes Define and Search",find("Define")!=null && find("Search")!=null)
             shot("selection")
             val copied=js(reader,"getSelection().toString()")
             tap("Copy")
             check("EPUB Copy preserves selected text",context.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()==org.json.JSONTokener(copied).nextValue())
             point(reader,spot.getDouble("x").toFloat()*density,spot.getDouble("y").toFloat()*density,true)
-            tap("Add note")
+            tap("Comment")
             await("Comment editor") { find("Passage comment")!=null }
             await("New comment receives typing focus") { nodes().any { it.isEditable && it.isFocused } }
             runner.sendStringSync("A thought worth keeping")

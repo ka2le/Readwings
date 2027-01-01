@@ -118,7 +118,7 @@ internal class SettingsChecks(private val runner: Instrumentation) {
                 return
             }
             check("Reading starts open with other groups closed", find("Page turn") != null &&
-                find("Audiobook model folder") == null && find("Add a folder") == null && nodes().none { it.isEditable })
+                find("Audiobook model folder") == null && find("Add a folder · EPUB & PDF") == null && nodes().none { it.isEditable })
             check("Explanatory settings copy removed", nodes().none {
                 it.text?.contains("Each book also") == true || it.text?.contains("journey") == true || it.text?.contains("pot of tea") == true
             })
@@ -144,9 +144,9 @@ internal class SettingsChecks(private val runner: Instrumentation) {
             check("Opening Audiobook hides Reading without starting work", find("Page turn") == null &&
                 find("Audiobook model folder") != null && !AudioModels.get(runner.targetContext).state.value.busy)
             tap("Files & folders")
-            check("Files replaces Audiobook", find("Add a folder") != null && find("Audiobook model folder") == null)
+            check("Files replaces Audiobook", find("Add a folder · EPUB & PDF") != null && find("Audiobook model folder") == null)
             tap("Books to get")
-            check("Checklist replaces Files", find("Add a folder") == null && nodes().any { it.isEditable })
+            check("Checklist replaces Files", find("Add a folder · EPUB & PDF") == null && nodes().any { it.isEditable })
             tap("Book title")
             runner.sendStringSync("Piranesi"); settle()
             check("Consecutive keystrokes preserve the whole title", store.booksToGet.single().text == "Piranesi")

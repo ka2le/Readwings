@@ -13,8 +13,8 @@ fun checkShelves(context: Context, check: (String, Boolean) -> Unit) {
     val place = Place(chapter = 1, offset = 350, started = true)
     library.savePlace(first.id, place)
     try {
-        val last = Place(page = 2, pages = 3, started = true)
-        library.savePlace(first.id, Place(page = 0, pages = 3, started = true)); library.setRead(first.id, false)
+        val last = Place(page = 2, pages = 3, chapters = 1, started = true)
+        library.savePlace(first.id, last.copy(page = 0)); library.setRead(first.id, false)
         library.savePlace(first.id, last)
         check("Reaching the final page automatically marks a book as read", library.isRead(first.id))
         library.setRead(first.id, false); library.savePlace(first.id, last)
@@ -73,8 +73,12 @@ fun checkConsolidationAndBrightness(context: Context, check: (String, Boolean) -
         val original = context.contentResolver.openInputStream(android.net.Uri.parse(source.uri))!!.use { it.readBytes() }
         check("One-folder gathering creates a verified real file and preserves its source", count == 1 &&
             context.contentResolver.openInputStream(copied)!!.use { it.readBytes() }.contentEquals(original))
-        runBlocking { copyBooksToFolder(context, listOf(source), tree) {} }
-        check("Repeated collection copy preserves existing destination files", files().size == 2)
+        try {
+            context.contentResolver.call(tree, "fixtureFault", "pipe", null)
+            runBlocking { copyBooksToFolder(context, listOf(source.copy(size = 0)), tree) {} }
+        } finally { context.contentResolver.call(tree, "fixtureFault", null, null) }
+        check("Unknown-length export preserves existing files and all source bytes", files().size == 2 &&
+            files().all { context.contentResolver.openInputStream(it)!!.use { input -> input.readBytes().contentEquals(original) } })
         val failed = runCatching { runBlocking { copyBooksToFolder(context, listOf(source.copy(uri = "content://dev.kalle.leaf.fixtures/document/missing.epub")), tree) {} } }.isFailure
         check("A failed source read cleans up its partial copy", failed && files().size == 2)
     } finally { clean("copies-root") }
@@ -126,19 +130,52 @@ fun checkStructuredMoves(context: Context, check: (String, Boolean) -> Unit) {
         val position = Place(chapter = 1, offset = 740, started = true)
         library.savePlace(source.id, position)
         library.shelves.update(library.shelves.layout.copy(pinned = setOf(source.id), favourites = setOf(source.id)))
-        val result = runBlocking { library.moveToFolder(tree, setOf(source.id)) }
+        fun fault(mode: String?) { context.contentResolver.call(tree, "fixtureFault", mode, null) }
+        val saved = libraryFile.readBytes()
+        val failed = try {
+            fault("short-read")
+            runCatching { runBlocking { library.moveToFolder(tree, setOf(source.id)) } }.exceptionOrNull()
+        } finally { fault(null) }
+        check("Early EOF keeps the source and library unchanged", failed?.message?.contains("file size did not match") == true &&
+            libraryFile.readBytes().contentEquals(saved) && library.books.single { it.id == source.id }.uri == oldUri &&
+            context.contentResolver.openInputStream(android.net.Uri.parse(oldUri))!!.use { it.readBytes().size.toLong() == source.size })
+        val unknown = try {
+            fault("pipe")
+            runCatching { runBlocking { library.moveToFolder(tree, setOf(source.id)) } }.exceptionOrNull()
+        } finally { fault(null) }
+        check("Unverifiable move keeps the original and its library record", unknown?.message?.contains("Cannot verify") == true &&
+            libraryFile.readBytes().contentEquals(saved) && library.books.single { it.id == source.id }.uri == oldUri &&
+            context.contentResolver.openInputStream(android.net.Uri.parse(oldUri))!!.use { it.readBytes().size.toLong() == source.size })
+        val result = try {
+            fault("descriptor")
+            runBlocking { library.moveToFolder(tree, setOf(source.id)) }
+        } finally { fault(null) }
         val reopened = Library(context)
         val moved = reopened.books.first { it.id == source.id }
         check("Structured move creates category, author, series and subseries folders", moved.sourceFolder == "Fantasy/Frank Herbert/Dune/Subseries")
-        check("Leaf reads the verified destination and removes the original", moved.uri != oldUri && result.moved == 1 && result.originalsKept == 0 &&
+        check("Descriptor length verifies a move without provider size metadata", moved.uri != oldUri && result.moved == 1 && result.originalsKept == 0 &&
             runCatching { context.contentResolver.openInputStream(android.net.Uri.parse(oldUri))!!.use { it.read() } }.isFailure &&
             context.contentResolver.openInputStream(android.net.Uri.parse(moved.uri))!!.use { it.readBytes().isNotEmpty() })
         check("Move retains identity, organization, progress, pin and favourite", moved.id == source.id && reopened.info(moved) == metadata &&
             reopened.place(source.id) == position && source.id in reopened.shelves.layout.pinned && source.id in reopened.shelves.layout.favourites)
+        val committed = libraryFile.readBytes()
+        val oldBooks = reopened.books
+        for (mode in listOf("loading", "nested-error")) {
+            val error = try {
+                fault(mode)
+                runCatching { runBlocking { reopened.scan(tree) } }.exceptionOrNull()
+            } finally { fault(null) }
+            check("Incomplete scan ($mode) keeps aliases, progress and unrelated roots", error is IncompleteListing &&
+                libraryFile.readBytes().contentEquals(committed) && reopened.books == oldBooks && reopened.place(source.id) == position)
+        }
         runBlocking { reopened.scan(tree) }
         check("Destination rescan retains moved identities without duplicates", reopened.books.size == library.books.size && reopened.books.count { it.id == source.id } == 1 && reopened.place(source.id) == position)
         val retry = runBlocking { reopened.moveToFolder(tree, setOf(source.id)) }
         check("Retrying a completed structured move is idempotent", retry.moved == 0 && reopened.books.first { it.id == source.id }.uri == moved.uri)
+        clean("copies-root")
+        runBlocking { reopened.scan(tree) }
+        check("A genuinely empty folder removes only its own books",
+            reopened.books == oldBooks.filterNot { it.root == tree.toString() })
     } finally {
         clean("copies-root")
         libraryFile.writeBytes(beforeLibrary)

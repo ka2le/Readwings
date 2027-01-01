@@ -168,7 +168,7 @@ private fun AudiobookStatus(state: AudioModelState, cancel: () -> Unit, chooseFo
 }
 
 @Composable
-internal fun ReaderFontSettings(style: ReadingStyle,change: (ReadingStyle)->Unit) {
+internal fun ReaderFontSettings(style: ReadingStyle, library: Library, change: (ReadingStyle)->Unit) {
     Row(verticalAlignment=Alignment.CenterVertically) {
         Text("Text size".ui(),Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
         Text("${style.textSp.roundToInt()} sp",color=MaterialTheme.colorScheme.primary)
@@ -179,12 +179,29 @@ internal fun ReaderFontSettings(style: ReadingStyle,change: (ReadingStyle)->Unit
         val chosen=style.fontChoice==id
         val family=when(id) { "literata" -> FontFamily(Font(R.font.literata)); "garamond" -> FontFamily(Font(R.font.garamond)); "book" -> FontFamily.Serif; else -> FontFamily.SansSerif }
         Row(Modifier.fillMaxWidth().heightIn(min=52.dp).clip(RoundedCornerShape(12.dp)).clickable(role=Role.RadioButton) {
-            change(style.copy(publisherFont=id=="book",readerFont=if(id=="book") style.readerFont else id))
+            change(style.withFont(EpubFont(id, style.textSp)))
         }.semantics { selected=chosen },verticalAlignment=Alignment.CenterVertically) {
             Text(label,Modifier.weight(1f),fontFamily=family,style=MaterialTheme.typography.titleMedium)
             RadioButton(chosen,null)
         }
     } }
+    // A snapshot, never a live link to later per-book edits.
+    var startingFont by remember(library) { mutableStateOf(library.newEpubFont) }
+    startingFont?.let { font ->
+        val name = fonts.firstOrNull { it.first == font.choice }?.second ?: "Reader default".ui()
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(ui("New EPUBs · @1 · @2 sp", name, font.size.roundToInt()), Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { library.newEpubFont = null; startingFont = null },
+                modifier = Modifier.semantics { contentDescription = "Use the last font and size for new EPUBs".ui() }) {
+                Text("Reset".ui())
+            }
+        }
+    }
+    if (style.epubFont != startingFont) TextButton(shape = RoundedCornerShape(8.dp), onClick = {
+        library.newEpubFont = style.epubFont
+        startingFont = style.epubFont
+    }) { Text("Use this font and size for new EPUBs".ui()) }
 }
 
 /*

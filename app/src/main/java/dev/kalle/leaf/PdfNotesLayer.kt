@@ -1,7 +1,5 @@
 package dev.kalle.leaf
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.*
 import android.graphics.pdf.PdfRenderer
@@ -15,7 +13,7 @@ import kotlin.math.*
 /** Android 15's PDF text selection, with page-space anchors and draggable endpoints. */
 @RequiresApi(35)
 internal class PdfNotesLayer(context: Context, private val renderer: PdfRenderer, private val scope: CoroutineScope,
-    private val onSelection: (String) -> Unit, private val onComment: (String) -> Unit,private val onNarrate: (Int,Int) -> Unit) : View(context) {
+    private val onAnchor: (SelectionAnchor?) -> Unit) : View(context) {
     private data class Selected(val start: Int,val end: Int,val quote: String,val bounds: List<RectF>,val points: List<Int>)
     private var page=0; private var pageCount=1
     private var pdfWidth=1f; private var pdfHeight=1f
@@ -23,7 +21,6 @@ internal class PdfNotesLayer(context: Context, private val renderer: PdfRenderer
     private var selected: Selected?=null
     private var stored: List<Pair<String,Selected>> = emptyList()
     private var generation=0
-    private var actionMode: ActionMode?=null
     private var startPoint=PointF(); private var endPoint=PointF()
     private var dragging=0
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
@@ -61,7 +58,7 @@ internal class PdfNotesLayer(context: Context, private val renderer: PdfRenderer
         if(number!=page) { clearSelection(); speechChunk=null; speechBounds=emptyList(); speechRequest++ }
         page=number; pageCount=count; pdfWidth=w.toFloat(); pdfHeight=h.toFloat(); invalidate()
     }
-    fun transform(value: Float,x: Float,y: Float) { zoom=value; panX=x; panY=y; invalidate(); actionMode?.invalidateContentRect() }
+    fun transform(value: Float,x: Float,y: Float) { zoom=value; panX=x; panY=y; invalidate(); publishAnchor() }
     fun followSpeech(value: SpeechPlayback?) {
         speech=value; speechAt=android.os.SystemClock.elapsedRealtime()
         if(value==null) { speechChunk=null; speechBounds=emptyList(); speechRequest++; invalidate(); return }
@@ -114,12 +111,12 @@ internal class PdfNotesLayer(context: Context, private val renderer: PdfRenderer
                 result.bounds.firstOrNull()?.let { startPoint=PointF(it.left,it.top) }
                 result.bounds.lastOrNull()?.let { endPoint=PointF(it.right,it.bottom) }
                 invalidate()
-                if(actionMode==null) openActions() else actionMode?.invalidateContentRect()
+                publishAnchor()
             }
         }
     }
     val selecting get()=selected!=null
-    fun clearSelection() { selectionJob?.cancel(); selected=null; actionMode?.finish(); actionMode=null; invalidate() }
+    fun clearSelection() { selectionJob?.cancel(); selected=null; dragging=0; onAnchor(null); invalidate() }
     fun touch(event: MotionEvent): Boolean {
         val selection=selected ?: return false
         when(event.actionMasked) {
@@ -142,29 +139,19 @@ internal class PdfNotesLayer(context: Context, private val renderer: PdfRenderer
         }
         return true
     }
-    private fun openActions() {
-        actionMode=startActionMode(object: ActionMode.Callback2() {
-            override fun onCreateActionMode(mode: ActionMode,menu: Menu): Boolean {
-                menu.add(0,android.R.id.textAssist,0,"Add note".ui()).setIcon(R.drawable.ic_note).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                menu.add(0,2,1,"Copy".ui()).setIcon(R.drawable.ic_copy).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                menu.add(0,3,2,"Read aloud from here".ui()).setIcon(R.drawable.ic_audio).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                return true
-            }
-            override fun onPrepareActionMode(mode: ActionMode,menu: Menu)=false
-            override fun onActionItemClicked(mode: ActionMode,item: MenuItem): Boolean {
-                val s=selected ?: return false
-                if(item.itemId==3) onNarrate(page,s.start)
-                else if(item.itemId==android.R.id.textAssist) onSelection(BookNotesWire.Passage(page,s.start,s.end,s.quote,page+1,(page+1.0)/pageCount*100,s.points).json().toString())
-                else context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Book passage".ui(),s.quote))
-                clearSelection(); return true
-            }
-            override fun onDestroyActionMode(mode: ActionMode) { selected=null; actionMode=null; invalidate() }
-            override fun onGetContentRect(mode: ActionMode,view: View,outRect: Rect) {
-                val r=selected?.bounds?.firstOrNull()?.let(::screen) ?: RectF(0f,0f,1f,1f)
-                r.roundOut(outRect)
-            }
-        },ActionMode.TYPE_FLOATING)
+    fun passage(): BookNotesWire.Passage? = selected?.let { s ->
+        BookNotesWire.Passage(page, s.start, s.end, s.quote, page+1, (page+1.0)/pageCount*100, s.points)
     }
+
+    private fun publishAnchor() {
+        val s = selected ?: return
+        val rect = RectF()
+        s.bounds.forEach { rect.union(screen(it)) }
+        if (!rect.intersect(0f, 0f, width.toFloat(), height.toFloat())) return clearSelection()
+        onAnchor(SelectionAnchor(rect.centerX() / width, rect.top / height, rect.bottom / height,
+            lookupTerm(s.quote) != null))
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         paint.color=Color.argb(55,211,171,73)

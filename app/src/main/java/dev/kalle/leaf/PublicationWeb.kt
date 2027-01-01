@@ -7,7 +7,7 @@ import java.io.ByteArrayInputStream
 import java.net.URLConnection
 
 internal interface PublicationBridge {
-    @JavascriptInterface fun selecting(value: Boolean)
+    @JavascriptInterface fun selecting(value: Boolean, centerX: Float, top: Float, bottom: Float, short: Boolean)
     @JavascriptInterface fun boundary(direction: Int)
     @JavascriptInterface fun position(raw: String)
     @JavascriptInterface fun ready()

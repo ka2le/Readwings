@@ -36,3 +36,6 @@ add_library(readwing-audio SHARED audiobook.cpp
 target_include_directories(readwing-audio PRIVATE ${Z}/src ${Z}/vendor ${Z}/vendor/lmdb ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(readwing-audio PRIVATE ggml android log)
 target_link_options(readwing-audio PRIVATE "-Wl,-z,max-page-size=16384")
+add_library(readwing_model_files SHARED model_files.cpp)
+target_link_libraries(readwing_model_files PRIVATE dl)
+target_link_options(readwing_model_files PRIVATE "-Wl,-z,max-page-size=16384")

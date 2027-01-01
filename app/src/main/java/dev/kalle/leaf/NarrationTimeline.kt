@@ -1,5 +1,30 @@
 package dev.kalle.leaf
 
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+
+/** One consumer alternates between waiting for a passage on Main and a paused AudioTrack on IO. */
+internal class NarrationTransport(private val paused: () -> Boolean) {
+    private val pendingSeconds = AtomicInteger()
+    private val changes = MutableStateFlow(0L)
+
+    val seeking get() = pendingSeconds.get() != 0
+    fun takeSeekSeconds() = pendingSeconds.getAndSet(0)
+    fun seek(seconds: Int) {
+        pendingSeconds.addAndGet(seconds)
+        wake()
+    }
+
+    fun wake() { changes.update { it + 1 } }
+
+    suspend fun awaitPlayback(passage: NarrationTimeline.Passage? = null) {
+        // StateFlow checks current conditions on subscription too, even if a wake raced the wait.
+        changes.first { seeking || (!paused() && (passage == null || passage.samples != null)) }
+    }
+}
+
 /** Text anchors remain cheap; only a bounded window keeps decoded PCM in memory. */
 internal class NarrationTimeline {
     class Passage(val chunk: SpeechChunk) {
