@@ -1,4 +1,10 @@
-# Reader UI parity · 2026-12-04
+# Reader UI parity
+
+## 2027-01-01
+
+The browser follows the Android 0.6.3 reading wheel, page count and word menus. Library views collapse to a selector on phones. Folder import reads only user-selected content. The shelf view uses expandable spines for groups of at least three. WordNet supplies English definitions locally. Speech uses local browser voices with optional word highlighting and a sleep timer. The Android speech and language models, companion app connections, system brightness, background services, filesystem moves, and automatic device-wide scanning remain native. See [the web guide](README.md) for the current browser features.
+
+## Historical comparison · 2026-12-04
 
 Destination: https://ka2le.github.io/Readwings/. Prior published comparison: `6d49e47`. This pass changes only the static reader website; unrelated dirty Android changes are preserved.
 

@@ -125,6 +125,8 @@ Edit a summary here or use `@purpose` in a file header. Refresh with `code-maint
 
 ## `web/scripts`
 
+- `dictionary.mjs` — Build and license the compressed English WordNet dictionary
+- `parity-qa.mjs` — Verify offline lookup, word actions, progress, folders and responsive shelves
 - `offline.mjs` — Generate the scoped service worker from hashed build files
 - `qa.mjs` — Generate books and exercise browser reading, safety and backups
 - `serve.mjs` — Serve the production build locally under /Readwings/
@@ -133,11 +135,23 @@ Edit a summary here or use `@purpose` in a file header. Refresh with `code-maint
 ## `web/src`
 
 - `app.js` — Coordinate browser library, reader controls, pagination and backups
+- `collection-ui.js`, `collection.js` — Preview and apply library metadata changes
+- `definition.js` — Look up selected terms offline and show definitions beside the book
 - `epub.js` — Parse EPUBs, sanitize chapters and resolve local illustrations
+- `navigation.js` — Manage browser Back through selections, wheel and panels
+- `notes.js` — Handle passage selection, highlighting, comments and undo
 - `pagination.js` — Lay out chapter columns and restore text anchors
+- `preferences.js`, `settings.js` — Localize and persist reading options and Books to get
+- `progress.js` — Label page counts and resolve chapter percentages
+- `reader.css` — Style reader controls, settings, notes and responsive shelves
+- `shelves.js` — Group titles, switch books and edit shelf membership
+- `speech.js` — Coordinate local browser narration, highlights and sleep timer
 - `storage.js` — Store books in IndexedDB and validate preferences and positions
 - `style.css` — Style the responsive library, reader, wheel and panels
 
 ## `web/test`
 
+- `collection.test.mjs` — Check import validation and export privacy
+- `reader.test.mjs` — Exercise comment history, settings and page transitions
 - `storage.test.mjs` — Check backup preferences, text anchors and legacy positions
+- `updates.test.mjs` — Exercise dictionary lookup, page totals and shelf grouping

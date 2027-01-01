@@ -35,9 +35,9 @@ export function settingsHtml(icons) {
       ${range('rate','Playback speed',.5,2,.1)}
       <button id="readHere">Read aloud</button>`)}
     <div id="librarySettings">
-      ${group('collectionGroup','Collection',icons.shelf,`${toggle('shelfView','Books on shelves')}<button id="favourites">Favourites</button>${collectionTools}`)}
+      ${group('collectionGroup','Collection',icons.shelf,`${toggle('shelfView','Books on shelves')}<button id="favourites">Favourites</button><button id="duplicates">Possible copies</button>${collectionTools}`)}
       ${group('filesGroup','Files & backups',icons.files,`
-        <button id="addMore">Open books</button>
+        <button id="addMore">Open books</button><button id="addFolder">Add a folder</button>
         <button id="exportBackup">Export backup</button><button id="importBackup">Import backup</button>
         <details><summary>Storage & book support</summary>
           <p>Books, places and comments stay in this browser. Export a backup before clearing storage.</p>
@@ -137,7 +137,7 @@ export function setupSettings({state,drawLibrary,persist,closePanel,fullScreen,r
     change(e.target); savePreferences(); paint(); if(e.target.type !== 'range') feedback();
   };
   $('#markRead').onclick = () => { state.current.read = !state.current.read; persist(state.current); paint(); };
-  $('#favourites').onclick = () => { state.favourites = !state.favourites; drawLibrary(); closePanel(); };
+  $('#favourites').onclick = () => { state.copies=false; state.favourites = !state.favourites; drawLibrary(); closePanel(); };
   $('#addMore').onclick = () => $('#bookFiles').click();
   for (const group of document.querySelectorAll('.group,#language')) group.addEventListener('toggle',()=>{
     if(group.open && settings.open) group.scrollIntoView({block:'nearest'});

@@ -1,4 +1,5 @@
 import { t } from './preferences.js';
+import { lookupTerm, setupDefinition } from './definition.js';
 
 export function cleanNotes(notes) {
   if (!Array.isArray(notes)) return [];
@@ -48,6 +49,7 @@ export function setupNotes({state,persist,jump,speak,leaveReader}) {
   const root = () => state.current?.format==='pdf' ? $('#pdfText') : $('#epubFrame').contentDocument?.querySelector('main');
   const currentNotes = () => state.current.notes.filter(n=>n.section===section());
   const editor = $('#commentEditor'), panel = $('#noteList');
+  const define=setupDefinition();
   function clearSelection() {
     selected = null; $('#selectionActions').hidden = true;
   }
@@ -72,7 +74,7 @@ export function setupNotes({state,persist,jump,speak,leaveReader}) {
   }
   function updateSelection() {
     const flow = root();
-    if (!flow || !state.document || active || $('#readerPanel').open || $('#controls').open) return;
+    if (!flow || !state.document || active || $('#readerPanel').open || $('#controls').open || $('#definition').open) return;
     const selection = flow.ownerDocument.getSelection();
     if (!selection?.rangeCount || selection.isCollapsed) return clearSelection();
     const range = selection.getRangeAt(0), quote = range.toString();
@@ -80,10 +82,31 @@ export function setupNotes({state,persist,jump,speak,leaveReader}) {
     const before = range.cloneRange();
     before.selectNodeContents(flow); before.setEnd(range.startContainer,range.startOffset);
     selected = {section:section(),offset:before.toString().length,quote,text:''};
-    const toolbar = $('#selectionActions'), bounds = range.getClientRects()[0];
+    const toolbar = $('#selectionActions'), bounds = range.getBoundingClientRect();
+    const frame = state.current.format==='pdf' ? {top:0,left:0} : $('#epubFrame').getBoundingClientRect();
+    const short=!!lookupTerm(quote);
+    $('#defineQuote').hidden=$('#searchQuote').hidden=!short;
+    $('#wordActions').hidden=!short && $('#sleepQuote').hidden;
+    $('#copyQuote span:last-child').textContent=t('Copy');
     toolbar.hidden = false;
-    const y = (bounds?.top || 0) + (state.current.format==='pdf'?0:$('#epubFrame').getBoundingClientRect().top);
-    toolbar.style.top = (y>toolbar.offsetHeight+12 ? y-toolbar.offsetHeight-8 : innerHeight-toolbar.offsetHeight-12)+'px';
+    const x=frame.left+bounds.left+bounds.width/2;
+    const above=bounds.top+frame.top-10, below=bounds.bottom+frame.top+34;
+    toolbar.classList.remove('split');
+    toolbar.style.maxHeight='';
+    const top=toolbar.firstElementChild.offsetHeight, bottom=$('#wordActions').offsetHeight;
+    const split=bottom && above>=top+8 && below+bottom<=innerHeight-8;
+    toolbar.classList.toggle('split',!!split);
+    toolbar.style.left=Math.max(8,Math.min(innerWidth-toolbar.offsetWidth-8,x-toolbar.offsetWidth/2))+'px';
+    let y;
+    if (split) {
+      y=above-top;
+      toolbar.style.setProperty('--gap',(below-above)+'px');
+    } else {
+      const room=Math.max(above,innerHeight-below)-8;
+      if (room>=top && room<toolbar.offsetHeight) toolbar.style.maxHeight=room+'px';
+      y=room<top ? (innerHeight-toolbar.offsetHeight)/2 : above>=innerHeight-below ? above-toolbar.offsetHeight : below;
+    }
+    toolbar.style.top=Math.max(8,y)+'px';
   }
   function highlight() {
     const flow = root();
@@ -190,7 +213,7 @@ export function setupNotes({state,persist,jump,speak,leaveReader}) {
     $('#showComments').checked = state.current.showComments !== false;
     const notes = [...state.current.notes].sort((a,b)=>a.section-b.section||a.offset-b.offset);
     panel.replaceChildren(...notes.map(n=>noteRow(n,false)));
-    if (!notes.length) panel.append(element('p','Select text in the book, then choose Add note.'));
+    if (!notes.length) panel.append(element('p','Select text in the book, then choose Comment.'));
     references(counts);
   }
   $('#showComments').onchange = e => { state.current.showComments=e.target.checked; persist(state.current); highlight(); };
@@ -207,11 +230,33 @@ export function setupNotes({state,persist,jump,speak,leaveReader}) {
   $('#copyQuote').onclick = async () => {
     if (!selected) return;
     try { await navigator.clipboard.writeText(selected.quote); root()?.ownerDocument.getSelection()?.removeAllRanges(); clearSelection(); }
-    catch { $('#copyQuote').textContent=t('Retry'); }
+    catch { $('#copyQuote span:last-child').textContent=t('Retry'); }
   };
-  $('#speakQuote').onclick = () => { if (selected) speak(selected.offset); clearSelection(); };
+  $('#defineQuote').onclick=()=>{
+    const term=lookupTerm(selected?.quote??'');
+    if (term) define(term,$('#selectionActions').getBoundingClientRect().top>innerHeight/2-80);
+  };
+  $('#searchQuote').onclick=()=>{
+    const term=lookupTerm(selected?.quote??'');
+    if (term) window.open('https://www.google.com/search?q='+encodeURIComponent(term),'_blank','noopener,noreferrer');
+  };
+  $('#definition').addEventListener('close',()=>{updateSelection(); $('#defineQuote').focus({preventScroll:true});});
+  for (const id of ['speakQuote','sleepQuote']) $('#'+id).onclick=()=>{
+    if (selected) speak(selected.offset,id==='sleepQuote');
+    root()?.ownerDocument.getSelection()?.removeAllRanges();
+    clearSelection();
+  };
   document.addEventListener('selectionchange',()=>{ if (state.current?.format==='pdf') updateSelection(); });
   return {selectAt,hit,showList,measure,references,highlight,clearSelection,closeEditor,
+    dismiss(){ root()?.ownerDocument.getSelection()?.removeAllRanges(); clearSelection(); },
+    reposition(){ if (selected) updateSelection(); },
+    markSpeech(offset,length) {
+      const flow=root(), win=flow?.ownerDocument.defaultView;
+      if (!win?.CSS.highlights) return;
+      if (offset==null) { win.CSS.highlights.delete('speech'); return; }
+      const range=rangeAt(flow,offset,length);
+      if (range) win.CSS.highlights.set('speech',new win.Highlight(range));
+    },
     attach(doc) { doc.addEventListener('selectionchange',updateSelection); highlight(); },
     reset() {
       closeEditor(); clearSelection(); highlighted=[]; buttons.clear(); panel.replaceChildren();

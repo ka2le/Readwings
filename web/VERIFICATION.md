@@ -1,4 +1,10 @@
-# Reader verification · 2026-12-04
+# Reader verification
+
+## 2027-01-01
+
+The production build passed 13 Node tests and all four browser scripts in Chrome on Windows. The newest script, `node scripts/parity-qa.mjs`, uses the EPUB and PDF from `node scripts/qa.mjs`. It covers page counts, offline dictionary lookup, menu dismissal, a sleep timer on systems with a local voice, an intercepted search request, folder import, selection by arrow key, shelf moves, Undo, and phone to desktop transitions with search retained. The test edits the timer and turns it off. It does not wait through a real sleep session.
+
+## Historical checks · 2026-12-04
 
 See [UI-PARITY.md](UI-PARITY.md) for the comparison and limits, and [the durable reference inventory](<E:/Codex/App UI Reference/readwings/README.md>) for original images and provenance.
 

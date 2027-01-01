@@ -7,6 +7,7 @@ export function readPreferences() {
   try { saved = JSON.parse(localStorage.getItem(key)); } catch {}
   return {
     style: safePrefs(saved?.style || {}), language: saved?.language === 'sv' ? 'sv' : 'en',
+    view: ['series','authors'].includes(saved?.view) ? saved.view : 'all',
     turn: turns.includes(saved?.turn) ? saved.turn : 'Corner curl',
     speed: Number.isInteger(saved?.speed) && saved.speed >= 0 && saved.speed <= 100 ? saved.speed : 50,
     vibration: saved?.vibration !== false, shelves: saved?.shelves !== false,
@@ -51,6 +52,21 @@ export function pageTurn(direction, move) {
 }
 
 const sv = {
+  'Book page count unavailable. Chapters and percentage remain available.':'Antalet sidor är inte tillgängligt. Du kan fortfarande välja kapitel och procent.',
+  'Sleep':'Somna','Sleep timer':'Sovtimer','Sleep timer in minutes':'Sovtimer i minuter','Off':'Av',
+  'Read with a sleep timer':'Läs upp med sovtimer',
+  'Pinned':'Fastnålad','Pin':'Fäst','Unpin':'Lossa','Hide everywhere':'Dölj överallt','Show everywhere':'Visa överallt',
+  'Move to a shelf':'Flytta till hylla','New shelf':'Ny hylla','Hidden books':'Dolda böcker','Other':'Övrigt',
+  'Unknown author':'Okänd författare','No series':'Ingen serie','Copy title':'Kopiera titel','Reset progress':'Nollställ läsläge',
+  'Add a folder':'Lägg till en mapp','No EPUBs or PDFs in this folder.':'Inga EPUB- eller PDF-filer i den här mappen.',
+  'Books opened':'Öppnade böcker','Could not open':'Kunde inte öppna','Copied':'Kopierad',
+  'Possible copies':'Möjliga kopior','Shelf name':'Hyllans namn','Close shelf selection':'Stäng val av hylla',
+  'of':'av', 'Comment':'Kommentera','Define':'Förklara','Search':'Sök','Search the web':'Sök på webben',
+  'Looking up…':'Slår upp…','WordNet 3.1 · English':'WordNet 3.1 · Engelska',
+  'noun':'substantiv','verb':'verb','adj':'adjektiv','adv':'adverb',
+  'No entry in the English dictionary. Try a shorter phrase or use Search.':'Saknas i den engelska ordboken. Prova en kortare fras eller välj Sök.',
+  'The English dictionary could not load. Reconnect and retry.':'Kunde inte läsa in den engelska ordboken. Anslut till internet och försök igen.',
+  'Select text in the book, then choose Comment.':'Markera text i boken och välj Kommentera.',
   'Settings':'Inställningar','App language':'Appens språk','Books':'Böcker','Day':'Dag','Night':'Natt',
   'Night mode':'Nattläge','Brightness':'Ljusstyrka','Text brightness':'Textens ljusstyrka',
   'Reading':'Läsning','Fullscreen':'Helskärm','Exit fullscreen':'Avsluta helskärm','Vibration':'Vibration',
